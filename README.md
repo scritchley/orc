@@ -35,13 +35,12 @@ Per the ORC specification, when compressing a chunk does not reduce its size, th
 | ORC Type             | Read | Write | Go Type                             |
 |----------------------|------|-------|-------------------------------------|
 | SmallInt, Int, BigInt| ✓    | ✓     | `int64`                             |
-| Float, Double        | ✓    | ✓     | `float32`, `float64`                |
-| String, VarChar      | ✓    | ✓     | `string`                            |
-| Char                 | ✓    |       | `string`                            |
+| Float, Double        | ✓    | ✓     | `orc.Float` (`float32`), `orc.Double` (`float64`) |
+| String, VarChar, Char| ✓    | ✓     | `string`                            |
 | Boolean              | ✓    | ✓     | `bool`                              |
-| TinyInt              | ✓    |       | `byte`                              |
-| Binary               | ✓    |       | `[]byte`                            |
-| Decimal              | ✓    |       | `orc.Decimal`                       |
+| TinyInt              | ✓    | ✓     | `int8` (`byte` also accepted on write) |
+| Binary               | ✓    | ✓     | `[]byte`                            |
+| Decimal              | ✓    | ✓     | `orc.Decimal`                       |
 | Date                 | ✓    | ✓     | `orc.Date` (`time.Time`)            |
 | Timestamp            | ✓    | ✓     | `time.Time`                         |
 | Struct               | ✓    | ✓     | `orc.Struct` (`map[string]any`)     |

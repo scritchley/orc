@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/ioutil"
+	"math/big"
 	"math/rand"
 	"os"
 	"reflect"
@@ -620,6 +621,128 @@ func TestWriterWithBlockCodecs(t *testing.T) {
 			}
 			if row != length {
 				t.Errorf("Expected %d rows, got %d", length, row)
+			}
+		})
+	}
+}
+
+func TestWriterCharByteBinaryDecimal(t *testing.T) {
+	schemaStr := "struct<c:char(10),b:tinyint,bin:binary,d:decimal(38,10)>"
+	schema, err := ParseSchema(schemaStr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bigPos, _ := new(big.Int).SetString("12345678901234567890123456789012345678", 10)
+	bigNeg, _ := new(big.Int).SetString("-98765432109876543210987654321098765432", 10)
+
+	type rowData struct {
+		c   interface{}
+		b   interface{}
+		bin interface{}
+		d   interface{}
+	}
+
+	rows := []rowData{
+		{"alpha", byte(0), []byte{}, NewDecimal(big.NewInt(0), 0)},
+		{"beta", byte(42), []byte{0x00, 0x01, 0x02, 0xff}, NewDecimal(big.NewInt(-8361232), 4)},
+		{"gamma", int8(-5), []byte("hello-orc-binary"), NewDecimal(bigPos, 10)},
+		{nil, nil, nil, nil},
+		{"delta", byte(255), bytes.Repeat([]byte{0xab}, 512), NewDecimal(bigNeg, 10)},
+		{"alpha", byte(7), []byte("end"), NewDecimal(big.NewInt(123456), 2)},
+	}
+
+	codecs := []struct {
+		name  string
+		codec CompressionCodec
+	}{
+		{"None", CompressionNone{}},
+		{"Zstd", CompressionZstd{}},
+	}
+
+	for _, tc := range codecs {
+		t.Run(tc.name, func(t *testing.T) {
+			f, err := ioutil.TempFile("", "testorc-types-"+tc.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			filename := f.Name()
+			defer os.Remove(filename)
+			defer f.Close()
+
+			w, err := NewWriter(f, SetSchema(schema), SetCompression(tc.codec))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			for _, r := range rows {
+				if err := w.Write(r.c, r.b, r.bin, r.d); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			r, err := Open(filename)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+
+			if got := r.Schema().String(); got != schemaStr {
+				t.Fatalf("schema = %s, want %s", got, schemaStr)
+			}
+
+			c := r.Select("c", "b", "bin", "d")
+			idx := 0
+			for c.Stripes() {
+				for c.Next() {
+					got := c.Row()
+					want := rows[idx]
+
+					if !reflect.DeepEqual(got[0], want.c) {
+						t.Errorf("row %d char = %v (%T), want %v (%T)", idx, got[0], got[0], want.c, want.c)
+					}
+
+					var wantByte interface{}
+					switch v := want.b.(type) {
+					case byte:
+						wantByte = int8(v)
+					default:
+						wantByte = v
+					}
+					if !reflect.DeepEqual(got[1], wantByte) {
+						t.Errorf("row %d tinyint = %v (%T), want %v (%T)", idx, got[1], got[1], wantByte, wantByte)
+					}
+
+					if !reflect.DeepEqual(got[2], want.bin) {
+						t.Errorf("row %d binary = %v (%T), want %v (%T)", idx, got[2], got[2], want.bin, want.bin)
+					}
+
+					if want.d == nil {
+						if got[3] != nil {
+							t.Errorf("row %d decimal = %v, want nil", idx, got[3])
+						}
+					} else {
+						gotDec, ok := got[3].(Decimal)
+						if !ok {
+							t.Fatalf("row %d decimal type = %T, want Decimal", idx, got[3])
+						}
+						wantDec := want.d.(Decimal)
+						if gotDec.Int.Cmp(wantDec.Int) != 0 || gotDec.Scale != wantDec.Scale {
+							t.Errorf("row %d decimal = (%s, scale=%d), want (%s, scale=%d)",
+								idx, gotDec.Int, gotDec.Scale, wantDec.Int, wantDec.Scale)
+						}
+					}
+					idx++
+				}
+			}
+			if err := c.Err(); err != nil && err != io.EOF {
+				t.Fatal(err)
+			}
+			if idx != len(rows) {
+				t.Fatalf("read %d rows, want %d", idx, len(rows))
 			}
 		})
 	}
