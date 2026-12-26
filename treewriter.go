@@ -405,7 +405,7 @@ func (b *BooleanTreeWriter) Write(value interface{}) error {
 		return b.BaseTreeWriter.Write(value)
 	}
 	if bv, ok := value.(bool); ok {
-		if err := b.BaseTreeWriter.Write(true); err != nil {
+		if err := b.BaseTreeWriter.Write(bv); err != nil {
 			return err
 		}
 		return b.BooleanWriter.WriteBool(bv)
@@ -1248,13 +1248,13 @@ func (w *ByteTreeWriter) Write(value interface{}) error {
 	case nil:
 		return w.BaseTreeWriter.Write(nil)
 	case byte:
-		if err := w.BaseTreeWriter.Write(v); err != nil {
+		if err := w.BaseTreeWriter.Write(int64(v)); err != nil {
 			return err
 		}
 		return w.writer.WriteByte(v)
 	case int8:
 		b := byte(v)
-		if err := w.BaseTreeWriter.Write(b); err != nil {
+		if err := w.BaseTreeWriter.Write(int64(v)); err != nil {
 			return err
 		}
 		return w.writer.WriteByte(b)

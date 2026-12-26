@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Added regression tests for ORC column statistics, row index disabling, and `decimal(p,0)` schema parsing.
+
+### Fixed
+
+- Fixed column statistics for Hive compatibility: boolean bucket counts now track true values, timestamp bounds are written in milliseconds with conservative min/max rounding, tinyint columns emit integer statistics, nulls are excluded from `numberOfValues`, and multi-stripe merging no longer mutates earlier stripe statistics.
+- Disabled row index emission (`rowIndexStride = 0`) because position recording was incomplete and caused Hive seek failures on files larger than one row-index stride.
+- Fixed reader schema parsing for decimal columns with scale 0 (for example `decimal(5,0)`).
+
 ## [v0.2.0] - 2026-12-26
 
 ### Added

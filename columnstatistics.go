@@ -10,7 +10,7 @@ type statisticsMap map[int]ColumnStatistics
 
 func NewColumnStatistics(category Category) ColumnStatistics {
 	switch category {
-	case CategoryInt, CategoryShort, CategoryLong:
+	case CategoryByte, CategoryShort, CategoryInt, CategoryLong:
 		return NewIntegerStatistics()
 	case CategoryString, CategoryVarchar, CategoryChar:
 		return NewStringStatistics()
@@ -85,17 +85,49 @@ func NewBaseStatistics() BaseStatistics {
 }
 
 func (b BaseStatistics) Add(value interface{}) {
-	if hasNull := value == nil; hasNull {
-		*b.HasNull = hasNull
+	if value == nil {
+		*b.HasNull = true
+		return
 	}
-	n := b.ColumnStatistics.GetNumberOfValues() + 1
-	*b.ColumnStatistics.NumberOfValues = n
+	*b.ColumnStatistics.NumberOfValues = b.GetNumberOfValues() + 1
+}
+
+func baseStatisticsOf(other ColumnStatistics) (BaseStatistics, bool) {
+	switch o := other.(type) {
+	case BaseStatistics:
+		return o, true
+	case *BaseStatistics:
+		if o != nil {
+			return *o, true
+		}
+	case *IntegerStatistics:
+		if o != nil {
+			return o.BaseStatistics, true
+		}
+	case *StringStatistics:
+		if o != nil {
+			return o.BaseStatistics, true
+		}
+	case *BucketStatistics:
+		if o != nil {
+			return o.BaseStatistics, true
+		}
+	case *TimestampStatistics:
+		if o != nil {
+			return o.BaseStatistics, true
+		}
+	}
+	return BaseStatistics{}, false
 }
 
 func (b BaseStatistics) Merge(other ColumnStatistics) {
-	if bs, ok := other.(BaseStatistics); ok {
-		numValues := b.GetNumberOfValues() + bs.GetNumberOfValues()
-		*b.NumberOfValues = numValues
+	bs, ok := baseStatisticsOf(other)
+	if !ok {
+		return
+	}
+	*b.NumberOfValues = b.GetNumberOfValues() + bs.GetNumberOfValues()
+	if bs.GetHasNull() {
+		*b.HasNull = true
 	}
 }
 
@@ -110,35 +142,62 @@ type IntegerStatistics struct {
 
 func (i *IntegerStatistics) Merge(other ColumnStatistics) {
 	if is, ok := other.(*IntegerStatistics); ok {
-		if is.IntStatistics.GetMaximum() > i.IntStatistics.GetMaximum() {
-			i.IntStatistics.Maximum = is.IntStatistics.Maximum
+		if is.IntStatistics.Maximum != nil && (i.IntStatistics.Maximum == nil || *is.IntStatistics.Maximum > *i.IntStatistics.Maximum) {
+			v := *is.IntStatistics.Maximum
+			i.IntStatistics.Maximum = &v
 		}
-		if is.IntStatistics.GetMinimum() < i.IntStatistics.GetMinimum() {
-			i.IntStatistics.Minimum = is.IntStatistics.Minimum
+		if is.IntStatistics.Minimum != nil && (!i.minSet || *is.IntStatistics.Minimum < *i.IntStatistics.Minimum) {
+			v := *is.IntStatistics.Minimum
+			i.IntStatistics.Minimum = &v
+			i.minSet = true
 		}
-		sum := i.IntStatistics.GetSum() + is.IntStatistics.GetSum()
-		*i.IntStatistics.Sum = sum
+		if i.IntStatistics.Sum == nil {
+			zero := int64(0)
+			i.IntStatistics.Sum = &zero
+		}
+		*i.IntStatistics.Sum += is.IntStatistics.GetSum()
 		i.BaseStatistics.Merge(is.BaseStatistics)
 	}
 }
 
 func (i *IntegerStatistics) Add(value interface{}) {
-	if val, ok := value.(int64); ok {
-		if i.IntStatistics.Maximum == nil {
+	var val int64
+	var ok bool
+	switch v := value.(type) {
+	case int64:
+		val, ok = v, true
+	case int32:
+		val, ok = int64(v), true
+	case int16:
+		val, ok = int64(v), true
+	case int8:
+		val, ok = int64(v), true
+	case int:
+		val, ok = int64(v), true
+	case uint8:
+		val, ok = int64(v), true
+	case uint16:
+		val, ok = int64(v), true
+	case uint32:
+		val, ok = int64(v), true
+	case uint64:
+		val, ok = int64(v), true
+	}
+	if ok {
+		if i.IntStatistics.Maximum == nil || val > *i.IntStatistics.Maximum {
 			valCopy := val
 			i.IntStatistics.Maximum = &valCopy
-		} else if val > i.IntStatistics.GetMaximum() {
-			*i.IntStatistics.Maximum = val
 		}
-		if !i.minSet {
+		if !i.minSet || val < *i.IntStatistics.Minimum {
 			valCopy := val
 			i.IntStatistics.Minimum = &valCopy
 			i.minSet = true
-		} else if val < i.IntStatistics.GetMinimum() {
-			*i.IntStatistics.Minimum = val
 		}
-		sum := i.IntStatistics.GetSum() + val
-		*i.IntStatistics.Sum = sum
+		if i.IntStatistics.Sum == nil {
+			zero := int64(0)
+			i.IntStatistics.Sum = &zero
+		}
+		*i.IntStatistics.Sum += val
 	}
 	i.BaseStatistics.Add(value)
 }
@@ -180,35 +239,40 @@ func NewStringStatistics() *StringStatistics {
 
 func (s *StringStatistics) Merge(other ColumnStatistics) {
 	if ss, ok := other.(*StringStatistics); ok {
-		if ss.StringStatistics.GetMaximum() > s.StringStatistics.GetMaximum() {
-			s.StringStatistics.Maximum = ss.StringStatistics.Maximum
+		if ss.StringStatistics.Maximum != nil && (s.StringStatistics.Maximum == nil || *ss.StringStatistics.Maximum > *s.StringStatistics.Maximum) {
+			v := *ss.StringStatistics.Maximum
+			s.StringStatistics.Maximum = &v
 		}
-		if ss.StringStatistics.GetMinimum() < s.StringStatistics.GetMinimum() {
-			s.StringStatistics.Minimum = ss.StringStatistics.Minimum
+		if ss.StringStatistics.Minimum != nil && (!s.minSet || *ss.StringStatistics.Minimum < *s.StringStatistics.Minimum) {
+			v := *ss.StringStatistics.Minimum
+			s.StringStatistics.Minimum = &v
+			s.minSet = true
 		}
-		sum := s.StringStatistics.GetSum() + ss.StringStatistics.GetSum()
-		*s.StringStatistics.Sum = sum
+		if s.StringStatistics.Sum == nil {
+			zero := int64(0)
+			s.StringStatistics.Sum = &zero
+		}
+		*s.StringStatistics.Sum += ss.StringStatistics.GetSum()
 		s.BaseStatistics.Merge(ss.BaseStatistics)
 	}
 }
 
 func (s *StringStatistics) Add(value interface{}) {
 	if val, ok := value.(string); ok {
-		if s.StringStatistics.Maximum == nil {
+		if s.StringStatistics.Maximum == nil || val > *s.StringStatistics.Maximum {
 			valCopy := val
 			s.StringStatistics.Maximum = &valCopy
-		} else if val > s.StringStatistics.GetMaximum() {
-			*s.StringStatistics.Maximum = val
 		}
-		if !s.minSet {
+		if !s.minSet || val < *s.StringStatistics.Minimum {
 			valCopy := val
 			s.StringStatistics.Minimum = &valCopy
 			s.minSet = true
-		} else if val < s.StringStatistics.GetMinimum() {
-			*s.StringStatistics.Minimum = val
 		}
-		sum := s.StringStatistics.GetSum() + int64(len(val))
-		*s.StringStatistics.Sum = sum
+		if s.StringStatistics.Sum == nil {
+			zero := int64(0)
+			s.StringStatistics.Sum = &zero
+		}
+		*s.StringStatistics.Sum += int64(len(val))
 	}
 	s.BaseStatistics.Add(value)
 }
@@ -227,74 +291,110 @@ type BucketStatistics struct {
 
 func NewBucketStatistics() *BucketStatistics {
 	base := NewBaseStatistics()
-	base.BucketStatistics = &proto.BucketStatistics{}
+	base.BucketStatistics = &proto.BucketStatistics{Count: []uint64{0}}
 	return &BucketStatistics{
 		base,
 	}
 }
 
-// func (b *BucketStatistics) Add(value interface{}) {
-// 	if t, ok := value.(bool); ok {
-// 		b.BaseStatistics
-// 	}
-// 	b.BaseStatistics.Add(value)
-// }
+func (b *BucketStatistics) Add(value interface{}) {
+	if v, ok := value.(bool); ok && v {
+		if len(b.BucketStatistics.Count) == 0 {
+			b.BucketStatistics.Count = []uint64{0}
+		}
+		b.BucketStatistics.Count[0]++
+	}
+	b.BaseStatistics.Add(value)
+}
+
+func (b *BucketStatistics) Merge(other ColumnStatistics) {
+	ob, ok := other.(*BucketStatistics)
+	if !ok {
+		return
+	}
+	if len(b.BucketStatistics.Count) == 0 {
+		b.BucketStatistics.Count = []uint64{0}
+	}
+	if len(ob.BucketStatistics.Count) > 0 {
+		b.BucketStatistics.Count[0] += ob.BucketStatistics.Count[0]
+	}
+	b.BaseStatistics.Merge(ob.BaseStatistics)
+}
+
+func (b *BucketStatistics) Reset() {
+	*b = *NewBucketStatistics()
+}
 
 type TimestampStatistics struct {
 	BaseStatistics
 	minSet bool
+	maxSet bool
 }
 
 func NewTimestampStatistics() *TimestampStatistics {
 	base := NewBaseStatistics()
-	var max, min, maxUTC, minUTC int64
-
-	base.TimestampStatistics = &proto.TimestampStatistics{
-		Maximum:    &max,
-		Minimum:    &min,
-		MaximumUtc: &maxUTC,
-		MinimumUtc: &minUTC,
-	}
+	base.TimestampStatistics = &proto.TimestampStatistics{}
 	return &TimestampStatistics{
 		BaseStatistics: base,
 	}
 }
 
 func (i *TimestampStatistics) Merge(other ColumnStatistics) {
-	if is, ok := other.(*TimestampStatistics); ok {
-		if is.TimestampStatistics.GetMaximum() > i.TimestampStatistics.GetMaximum() {
-			i.TimestampStatistics.Maximum = is.TimestampStatistics.Maximum
-			i.TimestampStatistics.MaximumUtc = is.TimestampStatistics.MaximumUtc
-		}
-		if is.TimestampStatistics.GetMinimum() < i.TimestampStatistics.GetMinimum() {
-			i.TimestampStatistics.Minimum = is.TimestampStatistics.Minimum
-			i.TimestampStatistics.MinimumUtc = is.TimestampStatistics.MinimumUtc
-		}
-		i.BaseStatistics.Merge(is.BaseStatistics)
+	is, ok := other.(*TimestampStatistics)
+	if !ok {
+		return
 	}
+	if is.maxSet && (!i.maxSet || is.TimestampStatistics.GetMaximum() > i.TimestampStatistics.GetMaximum()) {
+		v := is.TimestampStatistics.GetMaximum()
+		vUTC := is.TimestampStatistics.GetMaximumUtc()
+		i.TimestampStatistics.Maximum = &v
+		i.TimestampStatistics.MaximumUtc = &vUTC
+		i.maxSet = true
+	}
+	if is.minSet && (!i.minSet || is.TimestampStatistics.GetMinimum() < i.TimestampStatistics.GetMinimum()) {
+		v := is.TimestampStatistics.GetMinimum()
+		vUTC := is.TimestampStatistics.GetMinimumUtc()
+		i.TimestampStatistics.Minimum = &v
+		i.TimestampStatistics.MinimumUtc = &vUTC
+		i.minSet = true
+	}
+	i.BaseStatistics.Merge(is.BaseStatistics)
+}
+
+func timestampStatMillis(val time.Time) (minMs, maxMs int64) {
+	us := val.UnixMicro()
+	// Round the lower bound down and the upper bound up to milliseconds so
+	// Hive 3.1 predicate pushdown never prunes a stripe containing a
+	// sub-millisecond boundary value.
+	minMs = us / 1000
+	if us < 0 && us%1000 != 0 {
+		minMs--
+	}
+	maxMs = us / 1000
+	if us > 0 && us%1000 != 0 {
+		maxMs++
+	}
+	return minMs, maxMs
 }
 
 func (i *TimestampStatistics) Add(value interface{}) {
 	if val, ok := value.(time.Time); ok {
-		if i.TimestampStatistics.Maximum == nil {
-			valCopy := val.Unix()
-			valUTCCopy := val.UTC().Unix()
-			i.TimestampStatistics.Maximum = &valCopy
-			i.TimestampStatistics.MaximumUtc = &valUTCCopy
-		} else if val.After(time.Unix(i.TimestampStatistics.GetMaximum(), 0)) {
-			*i.TimestampStatistics.Maximum = val.Unix()
-			*i.TimestampStatistics.MaximumUtc = val.UTC().Unix()
+		minMs, maxMs := timestampStatMillis(val)
+		utc := val.UTC()
+		minUTC, maxUTC := timestampStatMillis(utc)
+		if !i.maxSet || maxMs > i.TimestampStatistics.GetMaximum() {
+			v := maxMs
+			vUTC := maxUTC
+			i.TimestampStatistics.Maximum = &v
+			i.TimestampStatistics.MaximumUtc = &vUTC
+			i.maxSet = true
 		}
-		if !i.minSet {
-			valCopy := val.Unix()
-			valUTCCopy := val.UTC().Unix()
-			i.TimestampStatistics.Minimum = &valCopy
-			i.TimestampStatistics.MinimumUtc = &valUTCCopy
+		if !i.minSet || minMs < i.TimestampStatistics.GetMinimum() {
+			v := minMs
+			vUTC := minUTC
+			i.TimestampStatistics.Minimum = &v
+			i.TimestampStatistics.MinimumUtc = &vUTC
 			i.minSet = true
-		} else if val.Before(time.Unix(i.TimestampStatistics.GetMinimum(), 0)) {
-			*i.TimestampStatistics.Minimum = val.Unix()
-			*i.TimestampStatistics.MinimumUtc = val.UTC().Unix()
-
 		}
 	}
 	i.BaseStatistics.Add(value)

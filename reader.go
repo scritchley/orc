@@ -219,19 +219,19 @@ func (r *Reader) createSchema(types []*proto.Type, rootColumn int) (*TypeDescrip
 		if err != nil {
 			return nil, err
 		}
-		scale := int(root.GetScale())
-		if scale != 0 {
-			err = td.withScale(scale)
-			if err != nil {
-				return nil, err
-			}
-		}
 		precision := int(root.GetPrecision())
+		scale := int(root.GetScale())
 		if precision != 0 {
-			err = td.withPrecision(precision)
-			if err != nil {
-				return nil, err
+			if precision < 1 || precision > maxPrecision {
+				return nil, fmt.Errorf("precision %d is out of range of 1 .. %d", precision, maxPrecision)
 			}
+			td.precision = precision
+		}
+		if scale != 0 || precision != 0 {
+			if scale < 0 || scale > maxScale || scale > td.precision {
+				return nil, fmt.Errorf("scale %d is out of range", scale)
+			}
+			td.scale = scale
 		}
 		return td, nil
 	case proto.Type_STRING:

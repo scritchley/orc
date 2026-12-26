@@ -25,6 +25,8 @@ var (
 	DefaultCompressionChunkSize uint64 = 256 * 1024
 	// DefaultRowIndexStride is the default number of rows between indexes
 	DefaultRowIndexStride uint32 = 10000
+	// stripeCheckRowInterval controls how often stripe size thresholds are checked.
+	stripeCheckRowInterval uint64 = 10000
 )
 
 type Writer struct {
@@ -122,8 +124,11 @@ func NewWriter(w io.Writer, fns ...WriterConfigFunc) (*Writer, error) {
 		statistics:           make(statisticsMap),
 		indexes:              make(map[int]*proto.RowIndex),
 		footer: &proto.Footer{
-			Writer:         ptrUint32(WriterImplementation),
-			RowIndexStride: ptrUint32(DefaultRowIndexStride),
+			Writer: ptrUint32(WriterImplementation),
+			// Index entries are not written because orc-go does not record the
+			// encoding-level row positions required by ORC readers; writing an
+			// incomplete row index makes Hive fail when seeking.
+			RowIndexStride: ptrUint32(0),
 			Statistics:     []*proto.ColumnStatistics{},
 		},
 		postScript: &proto.PostScript{
@@ -165,10 +170,7 @@ func (w *Writer) Write(values ...interface{}) error {
 	if err != nil {
 		return err
 	}
-	if w.totalRows%uint64(w.footer.GetRowIndexStride()) == 0 {
-		// Records and resets indexes for each writer.
-		w.recordPositions()
-
+	if w.totalRows%stripeCheckRowInterval == 0 {
 		if w.treeWriters.size() >= w.stripeTargetSize {
 			return w.writeStripe()
 		}
@@ -341,10 +343,12 @@ func (w *Writer) writeStripe() error {
 	// Iterate through the TreeWriters and write their output
 	// to the underlying writer.
 	err := w.treeWriters.forEach(func(id int, t TreeWriter) error {
-
 		// Add to the running stripe statistics.
 		stripeStatistics.add(id, t.Statistics())
 
+		if w.footer.GetRowIndexStride() == 0 {
+			return nil
+		}
 		// Write rowIndex for the column.
 		rowIndex := t.RowIndex()
 		if rowIndex == nil {
@@ -475,9 +479,24 @@ func (w *Writer) writeStripe() error {
 	// Update the stripe offset for the next stripe by combining the index, data and footer lengths.
 	w.stripeOffset += stripeIndexLength + stripeDataLength + footerLength
 
-	// Add stripe statistics to metadata
+	// Clone stripe statistics before merging them into the cumulative footer
+	// statistics: statisticsMap.merge mutates the receiver in place, so sharing
+	// the same objects would make earlier stripe statistics drift toward totals.
+	stripeColumnStats := stripeStatistics.statistics()
+	clonedColumnStats := make([]*proto.ColumnStatistics, len(stripeColumnStats))
+	for i, cs := range stripeColumnStats {
+		raw, err := gproto.Marshal(cs)
+		if err != nil {
+			return err
+		}
+		cloned := &proto.ColumnStatistics{}
+		if err := gproto.Unmarshal(raw, cloned); err != nil {
+			return err
+		}
+		clonedColumnStats[i] = cloned
+	}
 	w.metadata.StripeStats = append(w.metadata.StripeStats, &proto.StripeStatistics{
-		ColStats: stripeStatistics.statistics(),
+		ColStats: clonedColumnStats,
 	})
 
 	// Merge the stripe statistics with the total statistics.
