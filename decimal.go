@@ -2,7 +2,6 @@ package orc
 
 import (
 	"io"
-	"math"
 	"math/big"
 )
 
@@ -45,25 +44,57 @@ func (d Decimal) MarshalJSON() ([]byte, error) {
 }
 
 func scaleToDenominator(i int64) *big.Int {
-	return big.NewInt(int64((1 / math.Pow(10, -float64(i)))))
+	if i <= 0 {
+		return big.NewInt(1)
+	}
+	return new(big.Int).Exp(big.NewInt(10), big.NewInt(i), nil)
+}
+
+// encodeBase128Varint encodes a signed big.Int as an ORC zigzag Base128 varint.
+func encodeBase128Varint(w io.ByteWriter, v *big.Int) error {
+	z := zigzagEncodeBigInt(v)
+	for {
+		b := byte(z.Uint64() & 0x7f)
+		z.Rsh(z, 7)
+		if z.Sign() > 0 {
+			b |= 0x80
+		}
+		if err := w.WriteByte(b); err != nil {
+			return err
+		}
+		if z.Sign() == 0 {
+			return nil
+		}
+	}
+}
+
+func zigzagEncodeBigInt(i *big.Int) *big.Int {
+	var z big.Int
+	if i.Sign() >= 0 {
+		return z.Lsh(i, 1)
+	}
+	// For negative values, zigzag maps -n to 2*n - 1 without relying on fixed bit-width.
+	z.Neg(i)
+	z.Lsh(&z, 1)
+	return z.Sub(&z, big.NewInt(1))
 }
 
 // decodeBase128Varint decodes an unbounded Base128 varint
 // from r, returning a big.Int or an error.
 func decodeBase128Varint(r io.ByteReader) (*big.Int, error) {
-	var result big.Int
-	var offset int
-	b := int64(0x80)
-	for (b & 0x80) != 0 {
+	var result, part big.Int
+	var offset uint
+	for {
 		nb, err := r.ReadByte()
 		if err != nil {
 			return nil, err
 		}
-		b = int64(nb)
-		if b == -1 {
-			return nil, ErrEOFUnsignedVInt
+		part.SetUint64(uint64(nb & 0x7f))
+		part.Lsh(&part, offset)
+		result.Or(&result, &part)
+		if (nb & 0x80) == 0 {
+			break
 		}
-		result.Or(&result, big.NewInt((b&0x7f)<<uint64(offset)))
 		offset += 7
 	}
 	return zigzagDecodeBigInt(&result), nil

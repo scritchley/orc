@@ -237,7 +237,18 @@ func (r *Reader) createSchema(types []*proto.Type, rootColumn int) (*TypeDescrip
 	case proto.Type_STRING:
 		return NewTypeDescription(SetCategory(CategoryString))
 	case proto.Type_CHAR:
-		return NewTypeDescription(SetCategory(CategoryChar))
+		td, err = NewTypeDescription(SetCategory(CategoryChar))
+		if err != nil {
+			return nil, err
+		}
+		length := int(root.GetMaximumLength())
+		if length != 0 {
+			err = td.withMaxLength(length)
+			if err != nil {
+				return nil, err
+			}
+		}
+		return td, nil
 	case proto.Type_VARCHAR:
 		td, err = NewTypeDescription(SetCategory(CategoryVarchar))
 		if err != nil {

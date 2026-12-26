@@ -1187,6 +1187,11 @@ func (w *DateTreeWriter) Write(value interface{}) error {
 			return err
 		}
 		return w.WriteDate(t)
+	case Date:
+		if err := w.BaseTreeWriter.Write(t.Time); err != nil {
+			return err
+		}
+		return w.WriteDate(t.Time)
 	default:
 		return fmt.Errorf("cannot write %T to Date column type", t)
 	}
@@ -1216,4 +1221,253 @@ func (w *DateTreeWriter) Flush() error {
 	}
 
 	return w.BaseTreeWriter.Flush()
+}
+
+// ByteTreeWriter is a TreeWriter that writes to a TinyInt (Byte) column type.
+type ByteTreeWriter struct {
+	BaseTreeWriter
+	data   *BufferedWriter
+	writer *RunLengthByteWriter
+}
+
+// NewByteTreeWriter returns a new ByteTreeWriter.
+func NewByteTreeWriter(category Category, codec CompressionCodec) (*ByteTreeWriter, error) {
+	base := NewBaseTreeWriter(category, codec)
+	data := base.AddStream(proto.Stream_DATA.Enum())
+	base.AddPositionRecorder(data)
+	return &ByteTreeWriter{
+		BaseTreeWriter: base,
+		data:           data.buffer,
+		writer:         NewRunLengthByteWriter(data.buffer),
+	}, nil
+}
+
+// Write writes a byte (or int8) value or nil to the TinyInt column.
+func (w *ByteTreeWriter) Write(value interface{}) error {
+	switch v := value.(type) {
+	case nil:
+		return w.BaseTreeWriter.Write(nil)
+	case byte:
+		if err := w.BaseTreeWriter.Write(v); err != nil {
+			return err
+		}
+		return w.writer.WriteByte(v)
+	case int8:
+		b := byte(v)
+		if err := w.BaseTreeWriter.Write(b); err != nil {
+			return err
+		}
+		return w.writer.WriteByte(b)
+	default:
+		return fmt.Errorf("expected byte, int8 or nil value, received: %T", value)
+	}
+}
+
+// Flush flushes the underlying writers.
+func (w *ByteTreeWriter) Flush() error {
+	if err := w.writer.Flush(); err != nil {
+		return err
+	}
+	if err := w.data.Flush(); err != nil {
+		return err
+	}
+	return w.BaseTreeWriter.Flush()
+}
+
+// Close closes the underlying writers.
+func (w *ByteTreeWriter) Close() error {
+	if err := w.writer.Close(); err != nil {
+		return err
+	}
+	if err := w.data.Close(); err != nil {
+		return err
+	}
+	return w.BaseTreeWriter.Close()
+}
+
+// Encoding returns the column encoding for ByteTreeWriter.
+func (w *ByteTreeWriter) Encoding() *proto.ColumnEncoding {
+	return &proto.ColumnEncoding{
+		Kind: proto.ColumnEncoding_DIRECT.Enum(),
+	}
+}
+
+// BinaryTreeWriter is a TreeWriter that writes to a Binary column type.
+type BinaryTreeWriter struct {
+	BaseTreeWriter
+	data             *BufferedWriter
+	lengths          *BufferedWriter
+	lengthsIntWriter IntegerWriter
+}
+
+// NewBinaryTreeWriter returns a new BinaryTreeWriter.
+func NewBinaryTreeWriter(category Category, codec CompressionCodec) (*BinaryTreeWriter, error) {
+	base := NewBaseTreeWriter(category, codec)
+	data := base.AddStream(proto.Stream_DATA.Enum())
+	base.AddPositionRecorder(data)
+	lengths := base.AddStream(proto.Stream_LENGTH.Enum())
+	base.AddPositionRecorder(lengths)
+
+	lengthsIntWriter, err := createIntegerWriter(proto.ColumnEncoding_DIRECT_V2, lengths.buffer, false)
+	if err != nil {
+		return nil, err
+	}
+	return &BinaryTreeWriter{
+		BaseTreeWriter:   base,
+		data:             data.buffer,
+		lengths:          lengths.buffer,
+		lengthsIntWriter: lengthsIntWriter,
+	}, nil
+}
+
+// Write writes a []byte value or nil to the Binary column.
+func (w *BinaryTreeWriter) Write(value interface{}) error {
+	switch v := value.(type) {
+	case nil:
+		return w.BaseTreeWriter.Write(nil)
+	case []byte:
+		if err := w.BaseTreeWriter.Write(v); err != nil {
+			return err
+		}
+		if len(v) > 0 {
+			if _, err := w.data.Write(v); err != nil {
+				return err
+			}
+		}
+		return w.lengthsIntWriter.WriteInt(int64(len(v)))
+	default:
+		return fmt.Errorf("expected []byte or nil value, received: %T", value)
+	}
+}
+
+// Flush flushes the underlying writers.
+func (w *BinaryTreeWriter) Flush() error {
+	if err := w.lengthsIntWriter.Flush(); err != nil {
+		return err
+	}
+	if err := w.data.Flush(); err != nil {
+		return err
+	}
+	if err := w.lengths.Flush(); err != nil {
+		return err
+	}
+	return w.BaseTreeWriter.Flush()
+}
+
+// Close closes the underlying writers.
+func (w *BinaryTreeWriter) Close() error {
+	if err := w.lengthsIntWriter.Close(); err != nil {
+		return err
+	}
+	if err := w.data.Close(); err != nil {
+		return err
+	}
+	if err := w.lengths.Close(); err != nil {
+		return err
+	}
+	return w.BaseTreeWriter.Close()
+}
+
+// Encoding returns the column encoding for BinaryTreeWriter.
+func (w *BinaryTreeWriter) Encoding() *proto.ColumnEncoding {
+	return &proto.ColumnEncoding{
+		Kind: proto.ColumnEncoding_DIRECT_V2.Enum(),
+	}
+}
+
+// DecimalTreeWriter is a TreeWriter that writes to a Decimal column type.
+type DecimalTreeWriter struct {
+	BaseTreeWriter
+	data               *BufferedWriter
+	secondary          *BufferedWriter
+	secondaryIntWriter IntegerWriter
+}
+
+// NewDecimalTreeWriter returns a new DecimalTreeWriter.
+func NewDecimalTreeWriter(category Category, codec CompressionCodec) (*DecimalTreeWriter, error) {
+	base := NewBaseTreeWriter(category, codec)
+	data := base.AddStream(proto.Stream_DATA.Enum())
+	base.AddPositionRecorder(data)
+	secondary := base.AddStream(proto.Stream_SECONDARY.Enum())
+	base.AddPositionRecorder(secondary)
+
+	secondaryIntWriter, err := createIntegerWriter(proto.ColumnEncoding_DIRECT_V2, secondary.buffer, true)
+	if err != nil {
+		return nil, err
+	}
+	return &DecimalTreeWriter{
+		BaseTreeWriter:     base,
+		data:               data.buffer,
+		secondary:          secondary.buffer,
+		secondaryIntWriter: secondaryIntWriter,
+	}, nil
+}
+
+// WriteDecimal writes a single Decimal value to the DATA and SECONDARY streams.
+func (w *DecimalTreeWriter) WriteDecimal(d Decimal) error {
+	if d.Int == nil {
+		return fmt.Errorf("decimal mantissa (Int) must not be nil")
+	}
+	if err := encodeBase128Varint(w.data, d.Int); err != nil {
+		return err
+	}
+	return w.secondaryIntWriter.WriteInt(d.Scale)
+}
+
+// Write writes a Decimal, *Decimal, or nil value to the Decimal column.
+func (w *DecimalTreeWriter) Write(value interface{}) error {
+	switch v := value.(type) {
+	case nil:
+		return w.BaseTreeWriter.Write(nil)
+	case Decimal:
+		if err := w.BaseTreeWriter.Write(v); err != nil {
+			return err
+		}
+		return w.WriteDecimal(v)
+	case *Decimal:
+		if v == nil {
+			return w.BaseTreeWriter.Write(nil)
+		}
+		if err := w.BaseTreeWriter.Write(*v); err != nil {
+			return err
+		}
+		return w.WriteDecimal(*v)
+	default:
+		return fmt.Errorf("expected Decimal, *Decimal or nil value, received: %T", value)
+	}
+}
+
+// Flush flushes the underlying writers.
+func (w *DecimalTreeWriter) Flush() error {
+	if err := w.secondaryIntWriter.Flush(); err != nil {
+		return err
+	}
+	if err := w.data.Flush(); err != nil {
+		return err
+	}
+	if err := w.secondary.Flush(); err != nil {
+		return err
+	}
+	return w.BaseTreeWriter.Flush()
+}
+
+// Close closes the underlying writers.
+func (w *DecimalTreeWriter) Close() error {
+	if err := w.secondaryIntWriter.Close(); err != nil {
+		return err
+	}
+	if err := w.data.Close(); err != nil {
+		return err
+	}
+	if err := w.secondary.Close(); err != nil {
+		return err
+	}
+	return w.BaseTreeWriter.Close()
+}
+
+// Encoding returns the column encoding for DecimalTreeWriter.
+func (w *DecimalTreeWriter) Encoding() *proto.ColumnEncoding {
+	return &proto.ColumnEncoding{
+		Kind: proto.ColumnEncoding_DIRECT_V2.Enum(),
+	}
 }

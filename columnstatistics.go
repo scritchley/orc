@@ -12,7 +12,7 @@ func NewColumnStatistics(category Category) ColumnStatistics {
 	switch category {
 	case CategoryInt, CategoryShort, CategoryLong:
 		return NewIntegerStatistics()
-	case CategoryString:
+	case CategoryString, CategoryVarchar, CategoryChar:
 		return NewStringStatistics()
 	case CategoryBoolean:
 		return NewBucketStatistics()

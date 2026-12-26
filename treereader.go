@@ -211,6 +211,9 @@ func (d *DateTreeReader) Date() Date {
 
 // Value implements the TreeReader interface.
 func (d *DateTreeReader) Value() interface{} {
+	if !d.BaseTreeReader.IsPresent() {
+		return nil
+	}
 	return d.Date()
 }
 
@@ -698,14 +701,9 @@ func (r *FloatTreeReader) Next() bool {
 }
 
 func (r *FloatTreeReader) Float() Float {
-	bs := make([]byte, r.bytesPerValue, r.bytesPerValue)
-	n, err := r.Reader.Read(bs)
-	if err != nil {
+	bs := make([]byte, r.bytesPerValue)
+	if _, err := io.ReadFull(r.Reader, bs); err != nil {
 		r.err = err
-		return 0
-	}
-	if n != r.bytesPerValue {
-		r.err = fmt.Errorf("read unexpected number of bytes: %v, expected:%v", n, r.bytesPerValue)
 		return 0
 	}
 	return Float(math.Float32frombits(binary.LittleEndian.Uint32(bs)))
@@ -716,14 +714,9 @@ type Double float64
 
 // Double returns the next Double value.
 func (r *FloatTreeReader) Double() Double {
-	bs := make([]byte, r.bytesPerValue, r.bytesPerValue)
-	n, err := r.Reader.Read(bs)
-	if err != nil {
+	bs := make([]byte, r.bytesPerValue)
+	if _, err := io.ReadFull(r.Reader, bs); err != nil {
 		r.err = err
-		return 0
-	}
-	if n != r.bytesPerValue {
-		r.err = fmt.Errorf("read unexpected number of bytes: %v, expected:%v", n, r.bytesPerValue)
 		return 0
 	}
 	return Double(math.Float64frombits(binary.LittleEndian.Uint64(bs)))
@@ -774,12 +767,12 @@ func (r *BinaryTreeReader) Next() bool {
 
 func (r *BinaryTreeReader) Binary() []byte {
 	l := int(r.length.Int())
-	b := make([]byte, l, l)
-	n, err := r.data.Read(b)
-	if err != nil {
+	if l == 0 {
+		return []byte{}
+	}
+	b := make([]byte, l)
+	if _, err := io.ReadFull(r.data, b); err != nil {
 		r.err = err
-	} else if n != l {
-		r.err = fmt.Errorf("read unexpected number of bytes: %v, expected:%v", n, l)
 	}
 	return b
 }

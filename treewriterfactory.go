@@ -40,13 +40,28 @@ func createTreeWriter(codec CompressionCodec, schema *TypeDescription, writers w
 		if err != nil {
 			return nil, err
 		}
+	case CategoryByte:
+		treeWriter, err = NewByteTreeWriter(category, codec)
+		if err != nil {
+			return nil, err
+		}
 	case CategoryShort, CategoryInt, CategoryLong:
 		treeWriter, err = NewIntegerTreeWriter(category, codec)
 		if err != nil {
 			return nil, err
 		}
-	case CategoryVarchar, CategoryString:
+	case CategoryVarchar, CategoryString, CategoryChar:
 		treeWriter, err = NewStringTreeWriter(category, codec)
+		if err != nil {
+			return nil, err
+		}
+	case CategoryBinary:
+		treeWriter, err = NewBinaryTreeWriter(category, codec)
+		if err != nil {
+			return nil, err
+		}
+	case CategoryDecimal:
+		treeWriter, err = NewDecimalTreeWriter(category, codec)
 		if err != nil {
 			return nil, err
 		}
