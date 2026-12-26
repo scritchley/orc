@@ -6,7 +6,7 @@ import (
 	"io"
 
 	gproto "github.com/golang/protobuf/proto"
-	"github.com/scritchley/orc/proto"
+	"github.com/wgzhao/orc/proto"
 )
 
 var (
@@ -71,12 +71,18 @@ func SetCompression(codec CompressionCodec) WriterConfigFunc {
 	return func(w *Writer) error {
 		switch codec.(type) {
 		case nil:
+			codec = CompressionNone{}
+			w.postScript.Compression = proto.CompressionKind_NONE.Enum()
 		case CompressionNone:
+			w.postScript.Compression = proto.CompressionKind_NONE.Enum()
 		case CompressionSnappy:
-			return fmt.Errorf("Unknown compression codec type %T", codec)
-			// w.postScript.Compression = proto.CompressionKind_SNAPPY.Enum()
+			w.postScript.Compression = proto.CompressionKind_SNAPPY.Enum()
 		case CompressionZlib:
 			w.postScript.Compression = proto.CompressionKind_ZLIB.Enum()
+		case CompressionLz4:
+			w.postScript.Compression = proto.CompressionKind_LZ4.Enum()
+		case CompressionZstd:
+			w.postScript.Compression = proto.CompressionKind_ZSTD.Enum()
 		default:
 			return fmt.Errorf("Unknown compression codec type %T", codec)
 		}

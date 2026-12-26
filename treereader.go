@@ -10,7 +10,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/scritchley/orc/proto"
+	"github.com/wgzhao/orc/proto"
 )
 
 var (

@@ -49,6 +49,10 @@ func TestReadExamples(t *testing.T) {
 			expected: "TestOrcFile.testSnappy.jsn.gz",
 			example:  "TestOrcFile.testSnappy.orc",
 		},
+		{
+			expected: "TestVectorOrcFile.testLz4.jsn.gz",
+			example:  "TestVectorOrcFile.testLz4.orc",
+		},
 		// {
 		// 	expected: "TestOrcFile.testDate2038.jsn.gz",
 		// 	example:  "TestOrcFile.testDate2038.orc",

@@ -9,7 +9,7 @@ import (
 
 	gproto "github.com/golang/protobuf/proto"
 
-	"github.com/scritchley/orc/proto"
+	"github.com/wgzhao/orc/proto"
 )
 
 var (
@@ -52,6 +52,7 @@ func (r *Reader) getCodec() (CompressionCodec, error) {
 	if r.postScript == nil {
 		return nil, errNoPostScript
 	}
+	blockSize := int(r.postScript.GetCompressionBlockSize())
 	compressionKind := r.postScript.GetCompression()
 	switch compressionKind {
 	case proto.CompressionKind_NONE:
@@ -60,6 +61,10 @@ func (r *Reader) getCodec() (CompressionCodec, error) {
 		return CompressionZlib{}, nil
 	case proto.CompressionKind_SNAPPY:
 		return CompressionSnappy{}, nil
+	case proto.CompressionKind_LZ4:
+		return CompressionLz4{BlockSize: blockSize}, nil
+	case proto.CompressionKind_ZSTD:
+		return CompressionZstd{}, nil
 	default:
 		return nil, fmt.Errorf("unsupported compression kind %s", compressionKind)
 	}

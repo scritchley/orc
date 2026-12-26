@@ -3,13 +3,20 @@ package orc
 import (
 	"bytes"
 	"compress/flate"
-	"encoding/binary"
-	"io"
-	"io/ioutil"
-
+	"errors"
 	"fmt"
+	"io"
+	"sync"
 
 	"github.com/golang/snappy"
+	"github.com/klauspost/compress/zstd"
+	"github.com/pierrec/lz4/v4"
+)
+
+const (
+	chunkHeaderSize = 3
+	// ORC 3-byte chunk header packs 1 bit isOriginal + 23 bit unsigned length.
+	maxChunkLength = (1 << 23) - 1
 )
 
 // CompressionCodec is an interface that provides methods for creating
@@ -72,33 +79,38 @@ type CompressionZlibDecoder struct {
 	remaining   int64
 }
 
-func (c *CompressionZlibDecoder) readHeader() (int, error) {
-	header := make([]byte, 4, 4)
-	_, err := c.source.Read(header[:3])
+func (c *CompressionZlibDecoder) readHeader() error {
+	chunkLength, isOriginal, err := readCompressionHeader(c.source)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	headerVal := binary.LittleEndian.Uint32(header)
-	c.isOriginal = headerVal%2 == 1
-	c.chunkLength = int(headerVal / 2)
+	c.isOriginal = isOriginal
+	c.chunkLength = chunkLength
 	if !c.isOriginal {
 		c.decoded = flate.NewReader(io.LimitReader(c.source, int64(c.chunkLength)))
 	} else {
 		c.decoded = io.LimitReader(c.source, int64(c.chunkLength))
 	}
-	return 0, nil
+	return nil
 }
 
 func (c *CompressionZlibDecoder) Read(p []byte) (int, error) {
-	if c.decoded == nil {
-		return c.readHeader()
+	for {
+		if c.decoded == nil {
+			if err := c.readHeader(); err != nil {
+				return 0, err
+			}
+		}
+		n, err := c.decoded.Read(p)
+		if err == io.EOF {
+			c.decoded = nil
+			if n > 0 {
+				return n, nil
+			}
+			continue
+		}
+		return n, err
 	}
-	n, err := c.decoded.Read(p)
-	if err == io.EOF {
-		c.decoded = nil
-		return n, nil
-	}
-	return n, err
 }
 
 // CompressionZlibEncoder implements the CompressionCodec for Zlib compression.
@@ -219,96 +231,266 @@ func (c *CompressionZlibEncoder) flush() error {
 	return nil
 }
 
-// CompressionSnappy implements the CompressionCodec for Snappy compression.
-type CompressionSnappy struct{}
+// blockEncoder frames a raw block compression codec into ORC 3-byte chunk headers.
+type blockEncoder struct {
+	dst       io.Writer
+	chunkSize int
+	buf       bytes.Buffer
+	compress  func([]byte) ([]byte, error)
+}
 
-// Encoder implements the CompressionCodec interface. This is currently not implemented.
+func newBlockEncoder(dst io.Writer, chunkSize int, compress func([]byte) ([]byte, error)) *blockEncoder {
+	if chunkSize <= 0 {
+		chunkSize = int(DefaultCompressionChunkSize)
+	}
+	if chunkSize > maxChunkLength {
+		chunkSize = maxChunkLength
+	}
+	return &blockEncoder{
+		dst:       dst,
+		chunkSize: chunkSize,
+		compress:  compress,
+	}
+}
+
+func (e *blockEncoder) Write(p []byte) (int, error) {
+	n, err := e.buf.Write(p)
+	if err != nil {
+		return n, err
+	}
+	for e.buf.Len() >= e.chunkSize {
+		if err := e.writeChunk(e.buf.Next(e.chunkSize)); err != nil {
+			return n, err
+		}
+	}
+	return n, nil
+}
+
+func (e *blockEncoder) Flush() error {
+	for e.buf.Len() > 0 {
+		size := e.buf.Len()
+		if size > e.chunkSize {
+			size = e.chunkSize
+		}
+		if err := e.writeChunk(e.buf.Next(size)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *blockEncoder) Close() error {
+	return e.Flush()
+}
+
+func (e *blockEncoder) writeChunk(raw []byte) error {
+	compressed, err := e.compress(raw)
+	if err != nil {
+		return err
+	}
+	// Per ORC spec, store the original uncompressed block when compression does not shrink it.
+	payload := raw
+	isOriginal := true
+	if len(compressed) > 0 && len(compressed) < len(raw) {
+		payload = compressed
+		isOriginal = false
+	}
+	header, err := compressionHeader(len(payload), isOriginal)
+	if err != nil {
+		return err
+	}
+	if _, err := e.dst.Write(header); err != nil {
+		return err
+	}
+	_, err = e.dst.Write(payload)
+	return err
+}
+
+// blockDecoder reads ORC 3-byte chunk headers and decompresses each block.
+type blockDecoder struct {
+	src        io.Reader
+	cur        []byte
+	decompress func([]byte) ([]byte, error)
+}
+
+func (d *blockDecoder) Read(p []byte) (int, error) {
+	for len(d.cur) == 0 {
+		chunkLen, isOriginal, err := readCompressionHeader(d.src)
+		if err != nil {
+			return 0, err
+		}
+		raw := make([]byte, chunkLen)
+		if _, err := io.ReadFull(d.src, raw); err != nil {
+			return 0, err
+		}
+		if isOriginal {
+			d.cur = raw
+			continue
+		}
+		decoded, err := d.decompress(raw)
+		if err != nil {
+			return 0, err
+		}
+		d.cur = decoded
+	}
+	n := copy(p, d.cur)
+	d.cur = d.cur[n:]
+	return n, nil
+}
+
+// CompressionSnappy implements the CompressionCodec for raw block Snappy compression.
+type CompressionSnappy struct {
+	BlockSize int
+}
+
+// Encoder implements the CompressionCodec interface.
 func (c CompressionSnappy) Encoder(w io.Writer) io.WriteCloser {
-	return &CompressionSnappyEncoder{w}
+	return newBlockEncoder(w, c.BlockSize, func(src []byte) ([]byte, error) {
+		return snappy.Encode(nil, src), nil
+	})
 }
 
 // Decoder implements the CompressionCodec interface.
 func (c CompressionSnappy) Decoder(r io.Reader) io.Reader {
-	return &CompressionSnappyDecoder{source: r}
+	return &blockDecoder{
+		src: r,
+		decompress: func(src []byte) ([]byte, error) {
+			return snappy.Decode(nil, src)
+		},
+	}
 }
 
-// CompressionSnappyDecoder implements the decoder for CompressionSnappy.
-type CompressionSnappyDecoder struct {
-	source      io.Reader
-	decoded     io.Reader
-	isOriginal  bool
-	chunkLength int
-	remaining   int64
+// CompressionLz4 implements the CompressionCodec for raw block LZ4 compression.
+type CompressionLz4 struct {
+	BlockSize int
 }
 
-func (c *CompressionSnappyDecoder) readHeader() (int, error) {
-	header := make([]byte, 4, 4)
-	_, err := c.source.Read(header[:3])
+// Encoder implements the CompressionCodec interface.
+func (c CompressionLz4) Encoder(w io.Writer) io.WriteCloser {
+	var comp lz4.Compressor
+	return newBlockEncoder(w, c.BlockSize, func(src []byte) ([]byte, error) {
+		dst := make([]byte, lz4.CompressBlockBound(len(src)))
+		n, err := comp.CompressBlock(src, dst)
+		if err != nil {
+			return nil, err
+		}
+		return dst[:n], nil
+	})
+}
+
+// Decoder implements the CompressionCodec interface.
+func (c CompressionLz4) Decoder(r io.Reader) io.Reader {
+	initSize := c.BlockSize
+	if initSize <= 0 {
+		initSize = int(DefaultCompressionChunkSize)
+	}
+	if initSize > maxChunkLength {
+		initSize = maxChunkLength
+	}
+	return &blockDecoder{
+		src: r,
+		decompress: func(src []byte) ([]byte, error) {
+			// Raw LZ4 blocks do not store uncompressed length; size dst from PostScript blockSize
+			// and grow up to maxChunkLength if a chunk exceeds the initial buffer.
+			for size := initSize; ; {
+				dst := make([]byte, size)
+				n, err := lz4.UncompressBlock(src, dst)
+				if err == nil {
+					return dst[:n], nil
+				}
+				if !errors.Is(err, lz4.ErrInvalidSourceShortBuffer) || size >= maxChunkLength {
+					return nil, err
+				}
+				size *= 2
+				if size > maxChunkLength {
+					size = maxChunkLength
+				}
+			}
+		},
+	}
+}
+
+// CompressionZstd implements the CompressionCodec for Zstd frame-per-chunk compression.
+type CompressionZstd struct {
+	Level     zstd.EncoderLevel
+	BlockSize int
+}
+
+var (
+	zstdEncoders sync.Map // map[zstd.EncoderLevel]*zstd.Encoder
+	zstdDecOnce  sync.Once
+	zstdDec      *zstd.Decoder
+	zstdDecErr   error
+)
+
+func getZstdEncoder(level zstd.EncoderLevel) (*zstd.Encoder, error) {
+	if level == 0 {
+		level = zstd.SpeedDefault
+	}
+	if enc, ok := zstdEncoders.Load(level); ok {
+		return enc.(*zstd.Encoder), nil
+	}
+	// Single-goroutine encoder avoids spawning background worker pools; EncodeAll is concurrency-safe.
+	enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(level), zstd.WithEncoderConcurrency(1))
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	headerVal := binary.LittleEndian.Uint32(header)
-	c.isOriginal = headerVal%2 == 1
-	c.chunkLength = int(headerVal / 2)
-	if !c.isOriginal {
-		// ORC does not use snappy's framing as implemented in the
-		// github.com/golang/snappy Reader implementation. As a result
-		// we have to read and decompress the entire chunk.
-		// TODO: find reader implementation with optional framing.
-		r := io.LimitReader(c.source, int64(c.chunkLength))
-		src, err := ioutil.ReadAll(r)
+	actual, loaded := zstdEncoders.LoadOrStore(level, enc)
+	if loaded {
+		_ = enc.Close()
+	}
+	return actual.(*zstd.Encoder), nil
+}
+
+func getZstdDecoder() (*zstd.Decoder, error) {
+	zstdDecOnce.Do(func() {
+		// DecodeAll is concurrency-safe and WithDecoderConcurrency(1) avoids background goroutines.
+		zstdDec, zstdDecErr = zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
+	})
+	return zstdDec, zstdDecErr
+}
+
+// Encoder implements the CompressionCodec interface.
+func (c CompressionZstd) Encoder(w io.Writer) io.WriteCloser {
+	return newBlockEncoder(w, c.BlockSize, func(src []byte) ([]byte, error) {
+		enc, err := getZstdEncoder(c.Level)
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
-		decodedBytes, err := snappy.Decode(nil, src)
-		if err != nil {
-			return 0, err
-		}
-		c.decoded = bytes.NewReader(decodedBytes)
-	} else {
-		c.decoded = io.LimitReader(c.source, int64(c.chunkLength))
+		return enc.EncodeAll(src, make([]byte, 0, len(src))), nil
+	})
+}
+
+// Decoder implements the CompressionCodec interface.
+func (c CompressionZstd) Decoder(r io.Reader) io.Reader {
+	return &blockDecoder{
+		src: r,
+		decompress: func(src []byte) ([]byte, error) {
+			dec, err := getZstdDecoder()
+			if err != nil {
+				return nil, err
+			}
+			return dec.DecodeAll(src, nil)
+		},
 	}
-	return 0, nil
-}
-
-func (c *CompressionSnappyDecoder) Read(p []byte) (int, error) {
-	if c.decoded == nil {
-		return c.readHeader()
-	}
-	n, err := c.decoded.Read(p)
-	if err == io.EOF || err == snappy.ErrCorrupt {
-		c.decoded = nil
-		return n, nil
-	}
-	return n, err
-}
-
-type CompressionSnappyEncoder struct {
-	w io.Writer
-}
-
-func (c *CompressionSnappyEncoder) Write(p []byte) (int, error) {
-	return 0, fmt.Errorf("Not implemented")
-}
-
-func (c *CompressionSnappyEncoder) Close() error {
-	return fmt.Errorf("Not implemented")
-}
-
-func (c *CompressionSnappyEncoder) Flush() error {
-	return fmt.Errorf("Not implemented")
 }
 
 func compressionHeader(chunkLength int, isOriginal bool) ([]byte, error) {
-	if chunkLength > (1 << 23) {
-		return []byte{}, fmt.Errorf("Maximum chunk length is %d bytes, got %d bytes", 1<<23, chunkLength)
+	if chunkLength < 0 || chunkLength > maxChunkLength {
+		return []byte{}, fmt.Errorf("Maximum chunk length is %d bytes, got %d bytes", maxChunkLength, chunkLength)
 	}
-
-	i := make([]byte, 4)
-	binary.LittleEndian.PutUint32(i, uint32(chunkLength)<<1)
+	header := uint32(chunkLength) << 1
 	if isOriginal {
-		i[0]++
+		header |= 1
 	}
+	return []byte{byte(header), byte(header >> 8), byte(header >> 16)}, nil
+}
 
-	return i[:3], nil
+func readCompressionHeader(r io.Reader) (chunkLength int, isOriginal bool, err error) {
+	var header [chunkHeaderSize]byte
+	if _, err = io.ReadFull(r, header[:]); err != nil {
+		return 0, false, err
+	}
+	v := uint32(header[0]) | uint32(header[1])<<8 | uint32(header[2])<<16
+	return int(v >> 1), (v & 1) == 1, nil
 }

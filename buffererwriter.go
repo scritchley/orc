@@ -20,12 +20,10 @@ type BufferedWriter struct {
 // NewBufferedWriter returns a new BufferedWriter using the provided
 // CompressionCodec.
 func NewBufferedWriter(codec CompressionCodec) *BufferedWriter {
-	chunkSize := 1024
+	chunkSize := int(DefaultCompressionChunkSize)
 	switch codec.(type) {
-	case CompressionNone:
+	case nil, CompressionNone:
 		chunkSize = 1
-	case CompressionZlib:
-		chunkSize = int(DefaultCompressionChunkSize)
 	}
 	return &BufferedWriter{
 		codec:              codec,

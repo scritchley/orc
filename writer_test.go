@@ -514,3 +514,113 @@ func TestBooleanWriterAlternating(t *testing.T) {
 	}
 
 }
+
+func TestWriterWithBlockCodecs(t *testing.T) {
+	testCases := []struct {
+		name  string
+		codec CompressionCodec
+		kind  string
+	}{
+		{name: "Snappy", codec: CompressionSnappy{}, kind: "SNAPPY"},
+		{name: "LZ4", codec: CompressionLz4{}, kind: "LZ4"},
+		{name: "Zstd", codec: CompressionZstd{}, kind: "ZSTD"},
+	}
+
+	schema, err := ParseSchema("struct<string1:string,timestamp1:timestamp,int1:int,boolean1:boolean,double1:double,nested:struct<double2:double,nested:struct<int2:int>>>")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, err := ioutil.TempFile("", "testorc-"+tc.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			filename := f.Name()
+			defer os.Remove(filename)
+			defer f.Close()
+
+			w, err := NewWriter(f, SetSchema(schema), SetCompression(tc.codec))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			rng := rand.New(rand.NewSource(12345))
+			now := time.Unix(1478123411, 99).UTC()
+			timeIncrease := 5*time.Second + 10001*time.Nanosecond
+			length := 10001
+			var intSum int64
+			for i := 0; i < length; i++ {
+				string1 := fmt.Sprintf("row-%05d-%x", i, rng.Int63n(1000))
+				timestamp1 := now.Add(time.Duration(i) * timeIncrease)
+				int1 := rng.Int63n(10000)
+				intSum += int1
+				boolean1 := int1 > 4444
+				double1 := rng.Float64()
+				nested := []interface{}{
+					rng.Float64(),
+					[]interface{}{
+						rng.Int63n(10000),
+					},
+				}
+				if err := w.Write(string1, timestamp1, int1, boolean1, double1, nested); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			r, err := Open(filename)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+
+			if got := r.postScript.GetCompression().String(); got != tc.kind {
+				t.Fatalf("PostScript compression = %s, want %s", got, tc.kind)
+			}
+			if got := r.postScript.GetCompressionBlockSize(); got != DefaultCompressionChunkSize {
+				t.Fatalf("PostScript compressionBlockSize = %d, want %d", got, DefaultCompressionChunkSize)
+			}
+
+			var compareIntSum int64
+			var previousTimestamp time.Time
+			c := r.Select("int1", "timestamp1", "string1")
+			row := 0
+			for c.Stripes() {
+				for c.Next() {
+					compareIntSum += c.Row()[0].(int64)
+					timestamp, ok := c.Row()[1].(time.Time)
+					if !ok {
+						t.Fatalf("Row %d: Expected a time.Time but got %T", row, c.Row()[1])
+					}
+					if row == 0 {
+						if timestamp != now {
+							t.Fatalf("Row %d: Expected timestamp %s got %s", row, now, timestamp)
+						}
+					} else if d := timestamp.Sub(previousTimestamp); d != timeIncrease {
+						t.Fatalf("Row %d: Expected time increase %s got %s", row, timeIncrease, d)
+					}
+					if s, ok := c.Row()[2].(string); !ok || len(s) == 0 {
+						t.Fatalf("Row %d: Expected non-empty string, got %v (%T)", row, c.Row()[2], c.Row()[2])
+					}
+					previousTimestamp = timestamp
+					row++
+				}
+			}
+
+			if err := c.Err(); err != nil && err != io.EOF {
+				t.Fatal(err)
+			}
+			if intSum != compareIntSum {
+				t.Errorf("Expected intSum %d, got %d", intSum, compareIntSum)
+			}
+			if row != length {
+				t.Errorf("Expected %d rows, got %d", length, row)
+			}
+		})
+	}
+}
