@@ -7,7 +7,7 @@ import (
 
 	gproto "github.com/golang/protobuf/proto"
 
-	"github.com/wgzhao/orc/proto"
+	"github.com/wgzhao/orc-go/proto"
 )
 
 // Cursor is used for iterating through the stripes and

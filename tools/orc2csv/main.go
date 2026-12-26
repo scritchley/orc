@@ -8,7 +8,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/wgzhao/orc"
+	"github.com/wgzhao/orc-go"
 )
 
 var (

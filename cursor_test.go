@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/wgzhao/orc/proto"
+	"github.com/wgzhao/orc-go/proto"
 )
 
 func TestCursor(t *testing.T) {

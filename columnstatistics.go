@@ -3,7 +3,7 @@ package orc
 import (
 	"time"
 
-	"github.com/wgzhao/orc/proto"
+	"github.com/wgzhao/orc-go/proto"
 )
 
 type statisticsMap map[int]ColumnStatistics

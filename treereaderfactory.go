@@ -3,7 +3,7 @@ package orc
 import (
 	"fmt"
 
-	"github.com/wgzhao/orc/proto"
+	"github.com/wgzhao/orc-go/proto"
 )
 
 func createTreeReader(schema *TypeDescription, s *Stripe) (TreeReader, error) {

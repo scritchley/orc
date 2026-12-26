@@ -9,7 +9,7 @@ import (
 
 	gproto "github.com/golang/protobuf/proto"
 
-	"github.com/wgzhao/orc/proto"
+	"github.com/wgzhao/orc-go/proto"
 )
 
 var (

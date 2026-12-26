@@ -1,4 +1,4 @@
-module github.com/wgzhao/orc
+module github.com/wgzhao/orc-go
 
 go 1.25
 

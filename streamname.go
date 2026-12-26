@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/wgzhao/orc/proto"
+	"github.com/wgzhao/orc-go/proto"
 )
 
 type streamMap map[streamName]io.Reader

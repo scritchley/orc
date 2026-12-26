@@ -8,7 +8,7 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/wgzhao/orc/proto"
+	"github.com/wgzhao/orc-go/proto"
 )
 
 // TreeWriter is an interface for writing to a stream.
