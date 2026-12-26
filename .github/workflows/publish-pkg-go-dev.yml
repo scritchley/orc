@@ -57,9 +57,23 @@ jobs:
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          if ! gh release view "${{ steps.meta.outputs.tag }}" >/dev/null 2>&1; then
-            gh release create "${{ steps.meta.outputs.tag }}" --generate-notes
+          if ! gh release view "${TAG}" >/dev/null 2>&1; then
+            NOTES_FILE=$(mktemp)
+            if [ -f CHANGELOG.md ]; then
+              awk -v ver="${TAG}" '
+                $0 ~ "^## \\[" ver "\\]" { found=1; next }
+                found && /^## \[/ { exit }
+                found { print }
+              ' CHANGELOG.md > "${NOTES_FILE}"
+            fi
+            if [ -s "${NOTES_FILE}" ]; then
+              gh release create "${TAG}" --title "${TAG}" --notes-file "${NOTES_FILE}"
+            else
+              gh release create "${TAG}" --title "${TAG}" --generate-notes
+            fi
+            rm -f "${NOTES_FILE}"
           fi
 
       - name: Warm Go module proxy and trigger pkg.go.dev indexing
