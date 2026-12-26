@@ -1,0 +1,85 @@
+name: Publish to pkg.go.dev
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Semver tag to publish (e.g. v0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  verify-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+
+      - name: Verify module path matches repository
+        id: mod
+        run: |
+          MODULE=$(go list -m)
+          EXPECTED="github.com/${{ github.repository }}"
+          echo "module=${MODULE}" >> "$GITHUB_OUTPUT"
+          if [ "${MODULE}" != "${EXPECTED}" ]; then
+            echo "go.mod module path (${MODULE}) does not match repository (${EXPECTED})"
+            exit 1
+          fi
+
+      - name: Run tests and static build check
+        run: |
+          go vet ./...
+          go test -race ./...
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...
+
+      - name: Create GitHub Release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! gh release view "${{ steps.meta.outputs.tag }}" >/dev/null 2>&1; then
+            gh release create "${{ steps.meta.outputs.tag }}" --generate-notes
+          fi
+
+      - name: Warm Go module proxy and trigger pkg.go.dev indexing
+        env:
+          MODULE: ${{ steps.mod.outputs.module }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Wait briefly and retry in case GitHub tag propagation to proxy.golang.org lags.
+          for i in 1 2 3 4 5; do
+            if GOPROXY=https://proxy.golang.org go list -m "${MODULE}@${TAG}"; then
+              break
+            fi
+            if [ "$i" -eq 5 ]; then
+              echo "Failed to fetch ${MODULE}@${TAG} from proxy.golang.org"
+              exit 1
+            fi
+            sleep 10
+          done
+
+          # Request immediate indexing on pkg.go.dev (best-effort; proxy index also triggers it).
+          curl -fsS -X POST "https://pkg.go.dev/fetch/${MODULE}@${TAG}" || true
+          echo "Published: https://pkg.go.dev/${MODULE}@${TAG}"

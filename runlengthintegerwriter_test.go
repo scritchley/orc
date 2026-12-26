@@ -13,26 +13,26 @@ func TestRunLengthIntegerWriter(t *testing.T) {
 		input  []int64
 		expect func([]byte)
 	}{
-	// {
-	// 	signed: false,
-	// 	input:  makeInt64Slice(7, nil, 100),
-	// 	expect: func(output []byte) {
-	// 		expected := []byte{0x61, 0xff, 0x64}
-	// 		if !reflect.DeepEqual(output, expected) {
-	// 			t.Errorf("Test failed, expected %v to equal %v", output, expected)
-	// 		}
-	// 	},
-	// },
-	// {
-	// 	signed: false,
-	// 	input:  []int64{2, 3, 4, 7, 11},
-	// 	expect: func(output []byte) {
-	// 		expected := []byte{0xfb, 0x02, 0x03, 0x04, 0x07, 0xb}
-	// 		if !reflect.DeepEqual(output, expected) {
-	// 			t.Errorf("Test failed, expected %v to equal %v", output, expected)
-	// 		}
-	// 	},
-	// },
+		// {
+		// 	signed: false,
+		// 	input:  makeInt64Slice(7, nil, 100),
+		// 	expect: func(output []byte) {
+		// 		expected := []byte{0x61, 0xff, 0x64}
+		// 		if !reflect.DeepEqual(output, expected) {
+		// 			t.Errorf("Test failed, expected %v to equal %v", output, expected)
+		// 		}
+		// 	},
+		// },
+		// {
+		// 	signed: false,
+		// 	input:  []int64{2, 3, 4, 7, 11},
+		// 	expect: func(output []byte) {
+		// 		expected := []byte{0xfb, 0x02, 0x03, 0x04, 0x07, 0xb}
+		// 		if !reflect.DeepEqual(output, expected) {
+		// 			t.Errorf("Test failed, expected %v to equal %v", output, expected)
+		// 		}
+		// 	},
+		// },
 	}
 
 	for _, tc := range testCases {
