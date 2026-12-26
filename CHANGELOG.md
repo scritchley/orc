@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.2.0] - 2026-12-26
+
+### Added
+
+- **Full Primitive Write Support**
+  - **`Char` (`CategoryChar`)**: Full write support via `StringTreeWriter`, plus `MaximumLength` schema preservation on read and string statistics support.
+  - **`TinyInt` (`CategoryByte`)**: Added `ByteTreeWriter` using `RunLengthByteWriter` (`DIRECT` encoding), accepting `int8`, `byte`, and `nil`.
+  - **`Binary` (`CategoryBinary`)**: Added `BinaryTreeWriter` (`DIRECT_V2` length + raw data stream), accepting `[]byte` (including empty slices) and `nil`.
+  - **`Decimal` (`CategoryDecimal`)**: Added `DecimalTreeWriter` (`DIRECT_V2` signed scale + zigzag unbounded Base128 varint mantissa), accepting `Decimal`, `*Decimal`, and `nil`.
+- **Primitive Type Calibration & Boundary Test Suite**
+  - Added `TestPrimitiveTypeCalibration` covering all 14 primitive ORC types across all 5 compression codecs (`NONE`, `ZLIB`, `SNAPPY`, `LZ4`, `ZSTD`), verifying exact IEEE-754 float bits (`-0.0`, `±Inf`, `NaN`, subnormals), signed integer min/max, 38-digit 128-bit decimals, pre-epoch dates/timestamps, UTF-8/control chars, and empty vs `nil` binary.
+  - Added `TestRLEAndNullBoundaryPatterns` exercising long RLE repeat/literal runs, all-null columns, and dictionary/direct string transitions.
+
+### Fixed
+
+- Fixed `DateTreeReader.Value()` missing `IsPresent()` check, which caused row misalignment whenever a `date` column contained `NULL` values.
+- Fixed `DateTreeWriter.Write()` to also accept `orc.Date` values directly.
+- Fixed 128-bit overflow in `decodeBase128Varint` (bit-shifting in `int64`) and `scaleToDenominator` (`scale > 18`) for high-precision decimals.
+- Fixed `BinaryTreeReader.Binary()` empty slice EOF handling and potential short reads in `BinaryTreeReader` and `FloatTreeReader`.
+
 ## [v0.1.0] - 2026-12-26
 
 First tagged release of `github.com/wgzhao/orc-go` (forked from `github.com/scritchley/orc`), focused on pure-Go (`CGO_ENABLED=0`) ORC reading and writing with full compression codec compatibility across Apache Hive, Spark, and Trino.
