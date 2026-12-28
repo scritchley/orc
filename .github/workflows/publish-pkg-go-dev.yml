@@ -53,12 +53,58 @@ jobs:
           go test -race ./...
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...
 
-      - name: Create GitHub Release
+      - name: Build cross-platform orc-tools binaries
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          DIST_DIR="${PWD}/dist"
+          rm -rf "${DIST_DIR}"
+          mkdir -p "${DIST_DIR}"
+
+          TARGETS=(
+            "darwin/arm64"
+            "linux/amd64"
+            "linux/arm64"
+            "windows/amd64"
+          )
+
+          for target in "${TARGETS[@]}"; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            STAGE="${DIST_DIR}/orc-tools_${TAG}_${GOOS}_${GOARCH}"
+            mkdir -p "${STAGE}"
+
+            BIN="orc-tools"
+            if [ "${GOOS}" = "windows" ]; then
+              BIN="orc-tools.exe"
+            fi
+
+            echo "Building ${BIN} for ${GOOS}/${GOARCH}..."
+            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" \
+              go build -trimpath -ldflags "-s -w -X main.version=${TAG}" \
+              -o "${STAGE}/${BIN}" ./tools/orc-tools
+
+            cp LICENSE README.md "${STAGE}/"
+
+            if [ "${GOOS}" = "windows" ]; then
+              (cd "${DIST_DIR}" && zip -rq "orc-tools_${TAG}_${GOOS}_${GOARCH}.zip" "orc-tools_${TAG}_${GOOS}_${GOARCH}")
+            else
+              tar -C "${DIST_DIR}" -czf "${DIST_DIR}/orc-tools_${TAG}_${GOOS}_${GOARCH}.tar.gz" "orc-tools_${TAG}_${GOOS}_${GOARCH}"
+            fi
+            rm -rf "${STAGE}"
+          done
+
+          (cd "${DIST_DIR}" && sha256sum orc-tools_* > checksums.txt)
+          ls -lh "${DIST_DIR}"
+
+      - name: Create GitHub Release and upload orc-tools assets
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
+          set -euo pipefail
           if ! gh release view "${TAG}" >/dev/null 2>&1; then
             NOTES_FILE=$(mktemp)
             if [ -f CHANGELOG.md ]; then
@@ -69,11 +115,13 @@ jobs:
               ' CHANGELOG.md > "${NOTES_FILE}"
             fi
             if [ -s "${NOTES_FILE}" ]; then
-              gh release create "${TAG}" --title "${TAG}" --notes-file "${NOTES_FILE}"
+              gh release create "${TAG}" --title "${TAG}" --notes-file "${NOTES_FILE}" dist/*
             else
-              gh release create "${TAG}" --title "${TAG}" --generate-notes
+              gh release create "${TAG}" --title "${TAG}" --generate-notes dist/*
             fi
             rm -f "${NOTES_FILE}"
+          else
+            gh release upload "${TAG}" dist/* --clobber
           fi
 
       - name: Warm Go module proxy and trigger pkg.go.dev indexing

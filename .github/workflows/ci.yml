@@ -44,5 +44,9 @@ jobs:
       - name: Run unit tests
         run: go test -race -cover ./...
 
-      - name: Verify static build (CGO_ENABLED=0)
-        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...
+      - name: Verify static cross-platform builds (CGO_ENABLED=0)
+        run: |
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o /dev/null ./tools/orc-tools
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /dev/null ./tools/orc-tools
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./tools/orc-tools

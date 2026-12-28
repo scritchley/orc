@@ -83,6 +83,67 @@ func (r *Reader) Metadata() *proto.Metadata {
 	return r.metadata
 }
 
+// PostScript returns the decoded ORC PostScript metadata.
+func (r *Reader) PostScript() *proto.PostScript {
+	return r.postScript
+}
+
+// Footer returns the decoded ORC Footer metadata.
+func (r *Reader) Footer() *proto.Footer {
+	return r.footer
+}
+
+// FileSize returns the total size of the underlying ORC file in bytes.
+func (r *Reader) FileSize() int64 {
+	if r.r == nil {
+		return 0
+	}
+	return r.r.Size()
+}
+
+// StripeFooter reads and decodes the StripeFooter for the given stripe index
+// without decoding any column data streams.
+func (r *Reader) StripeFooter(stripeNum int) (*proto.StripeFooter, error) {
+	stripes, err := r.getStripes()
+	if err != nil {
+		return nil, err
+	}
+	if stripeNum < 0 || stripeNum >= len(stripes) {
+		return nil, fmt.Errorf("stripe index %d out of range [0,%d)", stripeNum, len(stripes))
+	}
+	s := stripes[stripeNum]
+	fileSize := r.r.Size()
+	offset64 := s.GetOffset()
+	if offset64 > uint64(fileSize) {
+		return nil, fmt.Errorf("invalid stripe offset %d for file size %d", offset64, fileSize)
+	}
+	stripeOffset := int64(offset64)
+	indexLen64 := s.GetIndexLength()
+	dataLen64 := s.GetDataLength()
+	if indexLen64 > uint64(fileSize-stripeOffset) || dataLen64 > uint64(fileSize-stripeOffset)-indexLen64 {
+		return nil, fmt.Errorf("invalid stripe data lengths")
+	}
+	stripeFooterOffset := stripeOffset + int64(indexLen64) + int64(dataLen64)
+	footerLen64 := s.GetFooterLength()
+	if footerLen64 > uint64(fileSize-stripeFooterOffset) || footerLen64 > maxMetadataSize {
+		return nil, fmt.Errorf("invalid stripe footer length %d", footerLen64)
+	}
+	stripeFooterReader := io.NewSectionReader(r.r, stripeFooterOffset, int64(footerLen64))
+	codec, err := r.getCodec()
+	if err != nil {
+		return nil, err
+	}
+	decoded, err := readAllLimited(codec.Decoder(stripeFooterReader), maxMetadataSize)
+	if err != nil {
+		return nil, err
+	}
+	sf := &proto.StripeFooter{}
+	if err := gproto.Unmarshal(decoded, sf); err != nil {
+		return nil, err
+	}
+	return sf, nil
+}
+
 func readAllLimited(r io.Reader, max int64) ([]byte, error) {
 	b, err := io.ReadAll(io.LimitReader(r, max+1))
 	if err != nil {

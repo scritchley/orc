@@ -27,3 +27,7 @@ _testmain.go
 # E2E test artifacts
 e2e/artifacts/
 e2e/__pycache__/
+
+# Local build artifacts
+bin/
+dist/
