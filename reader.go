@@ -436,7 +436,8 @@ func (r *Reader) NumStripes() (int, error) {
 type Stripe struct {
 	included []int
 	*proto.StripeInformation
-	columns map[int]*proto.ColumnEncoding
+	columns        map[int]*proto.ColumnEncoding
+	writerTimezone string
 	streamMap
 }
 
@@ -496,6 +497,7 @@ func (s *Stripe) unmarshalStripeFooter(r *Reader) error {
 	for i, column := range columns {
 		s.columns[i] = column
 	}
+	s.writerTimezone = stripeFooter.GetWriterTimezone()
 
 	streamOffset := stripeOffset
 	streamsProto := stripeFooter.GetStreams()

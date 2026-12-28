@@ -1,19 +1,22 @@
 package orc
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 
 	"github.com/wgzhao/orc-go/proto"
 )
 
-func requireStream(s *Stripe, id int, kind proto.Stream_Kind) (io.Reader, error) {
-	name := streamName{columnID: id, kind: kind}
-	r := s.get(name)
-	if r == nil {
-		return nil, fmt.Errorf("missing stream %s", name)
+// optionalStream returns the requested stream or an empty reader when the
+// stream is absent. ORC writers omit zero-length streams, most commonly LENGTH
+// or DICTIONARY_DATA streams for columns whose values are all null. Missing
+// streams still surface an error if a decoder actually tries to read from them.
+func optionalStream(s *Stripe, id int, kind proto.Stream_Kind) io.Reader {
+	if r := s.get(streamName{columnID: id, kind: kind}); r != nil {
+		return r
 	}
-	return r, nil
+	return bytes.NewReader(nil)
 }
 
 func createTreeReader(schema *TypeDescription, s *Stripe) (TreeReader, error) {
@@ -24,133 +27,79 @@ func createTreeReader(schema *TypeDescription, s *Stripe) (TreeReader, error) {
 	}
 	switch category := schema.getCategory(); category {
 	case CategoryBoolean:
-		data, err := requireStream(s, id, proto.Stream_DATA)
-		if err != nil {
-			return nil, err
-		}
 		return NewBooleanTreeReader(
 			s.get(streamName{id, proto.Stream_PRESENT}),
-			data,
+			optionalStream(s, id, proto.Stream_DATA),
 			encoding,
 		)
 	case CategoryByte:
-		data, err := requireStream(s, id, proto.Stream_DATA)
-		if err != nil {
-			return nil, err
-		}
 		return NewByteTreeReader(
 			s.get(streamName{id, proto.Stream_PRESENT}),
-			data,
+			optionalStream(s, id, proto.Stream_DATA),
 			encoding,
 		)
 	case CategoryShort, CategoryInt, CategoryLong:
-		data, err := requireStream(s, id, proto.Stream_DATA)
-		if err != nil {
-			return nil, err
-		}
 		return NewIntegerTreeReader(
 			s.get(streamName{id, proto.Stream_PRESENT}),
-			data,
+			optionalStream(s, id, proto.Stream_DATA),
 			encoding,
 		)
 	case CategoryFloat:
-		data, err := requireStream(s, id, proto.Stream_DATA)
-		if err != nil {
-			return nil, err
-		}
 		return NewFloatTreeReader(
 			4, // Byte width
 			s.get(streamName{id, proto.Stream_PRESENT}),
-			data,
+			optionalStream(s, id, proto.Stream_DATA),
 			encoding,
 		)
 	case CategoryDouble:
-		data, err := requireStream(s, id, proto.Stream_DATA)
-		if err != nil {
-			return nil, err
-		}
 		return NewFloatTreeReader(
 			8, // Byte width
 			s.get(streamName{id, proto.Stream_PRESENT}),
-			data,
+			optionalStream(s, id, proto.Stream_DATA),
 			encoding,
 		)
 	case CategoryString, CategoryVarchar, CategoryChar:
-		data, err := requireStream(s, id, proto.Stream_DATA)
-		if err != nil {
-			return nil, err
-		}
-		length, err := requireStream(s, id, proto.Stream_LENGTH)
-		if err != nil {
-			return nil, err
-		}
 		var dict io.Reader
 		if kind := encoding.GetKind(); kind == proto.ColumnEncoding_DICTIONARY || kind == proto.ColumnEncoding_DICTIONARY_V2 {
-			dict, err = requireStream(s, id, proto.Stream_DICTIONARY_DATA)
-			if err != nil {
-				return nil, err
-			}
+			dict = optionalStream(s, id, proto.Stream_DICTIONARY_DATA)
 		}
 		return NewStringTreeReader(
 			s.get(streamName{id, proto.Stream_PRESENT}),
-			data,
-			length,
+			optionalStream(s, id, proto.Stream_DATA),
+			optionalStream(s, id, proto.Stream_LENGTH),
 			dict,
 			encoding,
 		)
 	case CategoryDate:
-		data, err := requireStream(s, id, proto.Stream_DATA)
-		if err != nil {
-			return nil, err
-		}
 		return NewDateTreeReader(
 			s.get(streamName{id, proto.Stream_PRESENT}),
-			data,
+			optionalStream(s, id, proto.Stream_DATA),
 			encoding,
 		)
 	case CategoryTimestamp:
-		data, err := requireStream(s, id, proto.Stream_DATA)
+		loc, err := writerLocation(s.writerTimezone)
 		if err != nil {
 			return nil, err
 		}
-		secondary, err := requireStream(s, id, proto.Stream_SECONDARY)
-		if err != nil {
-			return nil, err
-		}
-		return NewTimestampTreeReader(
+		return newTimestampTreeReader(
 			s.get(streamName{id, proto.Stream_PRESENT}),
-			data,
-			secondary,
+			optionalStream(s, id, proto.Stream_DATA),
+			optionalStream(s, id, proto.Stream_SECONDARY),
 			encoding,
+			loc,
 		)
 	case CategoryBinary:
-		data, err := requireStream(s, id, proto.Stream_DATA)
-		if err != nil {
-			return nil, err
-		}
-		length, err := requireStream(s, id, proto.Stream_LENGTH)
-		if err != nil {
-			return nil, err
-		}
 		return NewBinaryTreeReader(
 			s.get(streamName{id, proto.Stream_PRESENT}),
-			data,
-			length,
+			optionalStream(s, id, proto.Stream_DATA),
+			optionalStream(s, id, proto.Stream_LENGTH),
 			encoding,
 		)
 	case CategoryDecimal:
-		data, err := requireStream(s, id, proto.Stream_DATA)
-		if err != nil {
-			return nil, err
-		}
-		secondary, err := requireStream(s, id, proto.Stream_SECONDARY)
-		if err != nil {
-			return nil, err
-		}
 		return NewDecimalTreeReader(
 			s.get(streamName{id, proto.Stream_PRESENT}),
-			data,
-			secondary,
+			optionalStream(s, id, proto.Stream_DATA),
+			optionalStream(s, id, proto.Stream_SECONDARY),
 			encoding,
 			schema.precision,
 			schema.scale,
@@ -159,27 +108,19 @@ func createTreeReader(schema *TypeDescription, s *Stripe) (TreeReader, error) {
 		if len(schema.children) != 1 {
 			return nil, fmt.Errorf("expect 1 child for list type, got: %v", len(schema.children))
 		}
-		length, err := requireStream(s, id, proto.Stream_LENGTH)
-		if err != nil {
-			return nil, err
-		}
 		valueReader, err := createTreeReader(schema.children[0], s)
 		if err != nil {
 			return nil, err
 		}
 		return NewListTreeReader(
 			s.get(streamName{id, proto.Stream_PRESENT}),
-			length,
+			optionalStream(s, id, proto.Stream_LENGTH),
 			valueReader,
 			encoding,
 		)
 	case CategoryMap:
 		if len(schema.children) != 2 {
 			return nil, fmt.Errorf("expect 2 children for map type, got: %v", len(schema.children))
-		}
-		length, err := requireStream(s, id, proto.Stream_LENGTH)
-		if err != nil {
-			return nil, err
 		}
 		keyReader, err := createTreeReader(schema.children[0], s)
 		if err != nil {
@@ -191,7 +132,7 @@ func createTreeReader(schema *TypeDescription, s *Stripe) (TreeReader, error) {
 		}
 		return NewMapTreeReader(
 			s.get(streamName{id, proto.Stream_PRESENT}),
-			length,
+			optionalStream(s, id, proto.Stream_LENGTH),
 			keyReader,
 			valueReader,
 			encoding,
@@ -210,10 +151,6 @@ func createTreeReader(schema *TypeDescription, s *Stripe) (TreeReader, error) {
 			children,
 		)
 	case CategoryUnion:
-		data, err := requireStream(s, id, proto.Stream_DATA)
-		if err != nil {
-			return nil, err
-		}
 		children := make([]TreeReader, len(schema.children))
 		for i := range schema.children {
 			child, err := createTreeReader(schema.children[i], s)
@@ -224,7 +161,7 @@ func createTreeReader(schema *TypeDescription, s *Stripe) (TreeReader, error) {
 		}
 		return NewUnionTreeReader(
 			s.get(streamName{id, proto.Stream_PRESENT}),
-			data,
+			optionalStream(s, id, proto.Stream_DATA),
 			children,
 		)
 	default:
