@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.3.0] - 2026-12-28
+
+### Added
+
+- Added a build-tagged E2E ORC compatibility suite (`e2e/`) and CI workflow that cross-validates `orc-go` against PyArrow in both read and write directions across all compression codecs, dates, timestamps (epoch, pre-epoch, post-2038, far future), decimals, nulls, strings, nested structs, and multiple stripes, producing deterministic ORC files, canonical JSON, and a `report.json` artifact.
+- Added race-detector tests for concurrent writes, shared schemas, and concurrent Zstd use.
+- Added malformed-input, resource-limit, and fuzz seed tests covering reader hardening.
+- Added regression tests for map, cursor, timestamp, writer semantics, and codec/streaming round-trips.
+
+### Changed
+
+- Lowered `DefaultStripeTargetSize` from 200 MiB to 64 MiB to match the Hive/Hadoop ORC default, reducing peak per-writer stripe memory.
+- Made `Writer.Write`/`Flush`/`Close` safe for concurrent callers and synchronized lazy `TypeDescription` ID assignment.
+- Made Zstd concurrency configurable via `CompressionZstd.Concurrency`, defaulting to `GOMAXPROCS`.
+- Optimized write and read hot paths: direct uncompressed stream writes, fewer per-byte allocations, stack buffers for bit packing, buffer reuse, streaming stripe decompression, streaming direct string encoding after 1024 samples, pooled zlib encoders, and reusable flate readers and block decoder buffers.
+- Updated dependencies (`snappy` v1.0.0, `lz4/v4` v4.2.0), migrated the protobuf runtime to `google.golang.org/protobuf`, and replaced deprecated `io/ioutil` usage.
+
+### Fixed
+
+- Fixed pre-epoch timestamp encoding to split seconds and nanoseconds using truncation toward zero, matching PyArrow and pyorc behavior for negative timestamps with fractional seconds.
+- Hardened the reader against malformed ORC files: validated magic bytes, postscript length, footer/metadata bounds and decompression limits, schema subtype indices, field names, nesting depth and cycles; returned errors for missing required or row-index streams; rejected negative stripe indexes; propagated truncated stream failures; guarded string, binary, union, RLE and varint decoders; closed the underlying file in `Reader.Close`; fixed `String()` panic on end-of-string parse errors.
+- Fixed map reader child progression and error propagation, empty-map writing, accepting `[]MapEntry` on write, `Cursor.SelectStripe` state reset, `Cursor.Scan` pointer assignment, nil/map struct values, nil union values, schema tag validation, decimal scale/precision validation, date writing using the value's calendar date, signed tinyint statistics, and `Writer` guards against double `Close`, writes after `Close`, and nil schemas.
+- Fixed sparse column IDs in statistics and writer maps, `int64` overflow for `uint64` values in `IntegerStatistics`, pointer compression codecs in `SetCompression`, nil codec handling in `NewBufferedWriter`, position recording when row indexes are disabled, stray debug output in `createList`, and `stringPosition.String` at end-of-string positions.
+
 ## [v0.2.1] - 2026-12-26
 
 ### Added
