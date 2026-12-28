@@ -731,7 +731,6 @@ func createList(child *TypeDescription) (*TypeDescription, error) {
 		SetCategory(CategoryList),
 	)
 	if err != nil {
-		fmt.Println(err)
 		return nil, err
 	}
 	err = td.addChild(child)

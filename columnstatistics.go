@@ -1,6 +1,7 @@
 package orc
 
 import (
+	"sort"
 	"time"
 
 	"github.com/wgzhao/orc-go/proto"
@@ -38,9 +39,28 @@ func (e statisticsMap) reset() {
 }
 
 func (e statisticsMap) statistics() []*proto.ColumnStatistics {
-	statistics := make([]*proto.ColumnStatistics, len(e))
+	if len(e) == 0 {
+		return []*proto.ColumnStatistics{}
+	}
+	maxID := -1
+	for id := range e {
+		if id > maxID {
+			maxID = id
+		}
+	}
+	if maxID < 0 {
+		return []*proto.ColumnStatistics{}
+	}
+	statistics := make([]*proto.ColumnStatistics, maxID+1)
+	for id := range e {
+		if id >= 0 {
+			statistics[id] = e[id].Statistics()
+		}
+	}
 	for i := range statistics {
-		statistics[i] = e[i].Statistics()
+		if statistics[i] == nil {
+			statistics[i] = NewBaseStatistics().Statistics()
+		}
 	}
 	return statistics
 }
@@ -56,9 +76,13 @@ func (e statisticsMap) merge(other statisticsMap) {
 }
 
 func (e statisticsMap) forEach(fn func(i int, c ColumnStatistics)) {
-	for i := 0; i < len(e); i++ {
-		s := e[i]
-		fn(i, s)
+	ids := make([]int, 0, len(e))
+	for id := range e {
+		ids = append(ids, id)
+	}
+	sort.Ints(ids)
+	for _, id := range ids {
+		fn(id, e[id])
 	}
 }
 
@@ -181,7 +205,9 @@ func (i *IntegerStatistics) Add(value interface{}) {
 	case uint32:
 		val, ok = int64(v), true
 	case uint64:
-		val, ok = int64(v), true
+		if v <= uint64(^uint64(0)>>1) {
+			val, ok = int64(v), true
+		}
 	}
 	if ok {
 		if i.IntStatistics.Maximum == nil || val > *i.IntStatistics.Maximum {

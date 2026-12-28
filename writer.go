@@ -80,7 +80,7 @@ func SetSchema(schema *TypeDescription) WriterConfigFunc {
 
 func SetCompression(codec CompressionCodec) WriterConfigFunc {
 	return func(w *Writer) error {
-		switch codec.(type) {
+		switch c := codec.(type) {
 		case nil:
 			codec = CompressionNone{}
 			w.postScript.Compression = proto.CompressionKind_NONE.Enum()
@@ -93,6 +93,36 @@ func SetCompression(codec CompressionCodec) WriterConfigFunc {
 		case CompressionLz4:
 			w.postScript.Compression = proto.CompressionKind_LZ4.Enum()
 		case CompressionZstd:
+			w.postScript.Compression = proto.CompressionKind_ZSTD.Enum()
+		case *CompressionNone:
+			if c == nil {
+				return fmt.Errorf("nil compression codec")
+			}
+			codec = *c
+			w.postScript.Compression = proto.CompressionKind_NONE.Enum()
+		case *CompressionSnappy:
+			if c == nil {
+				return fmt.Errorf("nil compression codec")
+			}
+			codec = *c
+			w.postScript.Compression = proto.CompressionKind_SNAPPY.Enum()
+		case *CompressionZlib:
+			if c == nil {
+				return fmt.Errorf("nil compression codec")
+			}
+			codec = *c
+			w.postScript.Compression = proto.CompressionKind_ZLIB.Enum()
+		case *CompressionLz4:
+			if c == nil {
+				return fmt.Errorf("nil compression codec")
+			}
+			codec = *c
+			w.postScript.Compression = proto.CompressionKind_LZ4.Enum()
+		case *CompressionZstd:
+			if c == nil {
+				return fmt.Errorf("nil compression codec")
+			}
+			codec = *c
 			w.postScript.Compression = proto.CompressionKind_ZSTD.Enum()
 		default:
 			return fmt.Errorf("Unknown compression codec type %T", codec)
@@ -246,7 +276,9 @@ func (w *Writer) flushWriters() error {
 	if err := w.treeWriter.Flush(); err != nil {
 		return err
 	}
-	w.recordPositions()
+	if w.footer.GetRowIndexStride() != 0 {
+		w.recordPositions()
+	}
 	return nil
 }
 

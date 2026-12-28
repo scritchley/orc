@@ -3,6 +3,7 @@ package orc
 import (
 	"fmt"
 	"io"
+	"sort"
 
 	"github.com/wgzhao/orc-go/proto"
 )
@@ -69,13 +70,19 @@ func (s Stream) Positions() []uint64 {
 
 type writerMap map[int]TreeWriter
 
+func (w writerMap) sortedIDs() []int {
+	ids := make([]int, 0, len(w))
+	for id := range w {
+		ids = append(ids, id)
+	}
+	sort.Ints(ids)
+	return ids
+}
+
 func (w writerMap) forEach(fn func(i int, t TreeWriter) error) error {
-	for i := 0; i < len(w); i++ {
-		if t, ok := w[i]; ok {
-			err := fn(i, t)
-			if err != nil {
-				return err
-			}
+	for _, id := range w.sortedIDs() {
+		if err := fn(id, w[id]); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -103,9 +110,10 @@ func (w writerMap) add(id int, t TreeWriter) {
 }
 
 func (w writerMap) encodings() []*proto.ColumnEncoding {
-	encodings := make([]*proto.ColumnEncoding, len(w))
-	for i := range encodings {
-		encodings[i] = w[i].Encoding()
+	ids := w.sortedIDs()
+	encodings := make([]*proto.ColumnEncoding, len(ids))
+	for i, id := range ids {
+		encodings[i] = w[id].Encoding()
 	}
 	return encodings
 }
