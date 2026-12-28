@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"sync"
 
 	"github.com/golang/snappy"
@@ -456,46 +457,68 @@ func (c CompressionLz4) Decoder(r io.Reader) io.Reader {
 type CompressionZstd struct {
 	Level     zstd.EncoderLevel
 	BlockSize int
+	// Concurrency sets the number of reusable zstd encoder/decoder states.
+	// Zero uses runtime.GOMAXPROCS(0).
+	Concurrency int
+}
+
+type zstdEncoderKey struct {
+	level       zstd.EncoderLevel
+	concurrency int
 }
 
 var (
-	zstdEncoders sync.Map // map[zstd.EncoderLevel]*zstd.Encoder
-	zstdDecOnce  sync.Once
-	zstdDec      *zstd.Decoder
-	zstdDecErr   error
+	zstdEncoders sync.Map // map[zstdEncoderKey]*zstd.Encoder
+	zstdDecoders sync.Map // map[int]*zstd.Decoder
 )
 
-func getZstdEncoder(level zstd.EncoderLevel) (*zstd.Encoder, error) {
+func normalizeZstdConcurrency(n int) int {
+	if n <= 0 {
+		return runtime.GOMAXPROCS(0)
+	}
+	return n
+}
+
+func getZstdEncoder(level zstd.EncoderLevel, concurrency int) (*zstd.Encoder, error) {
 	if level == 0 {
 		level = zstd.SpeedDefault
 	}
-	if enc, ok := zstdEncoders.Load(level); ok {
+	concurrency = normalizeZstdConcurrency(concurrency)
+	key := zstdEncoderKey{level: level, concurrency: concurrency}
+	if enc, ok := zstdEncoders.Load(key); ok {
 		return enc.(*zstd.Encoder), nil
 	}
-	// Single-goroutine encoder avoids spawning background worker pools; EncodeAll is concurrency-safe.
-	enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(level), zstd.WithEncoderConcurrency(1))
+	enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(level), zstd.WithEncoderConcurrency(concurrency))
 	if err != nil {
 		return nil, err
 	}
-	actual, loaded := zstdEncoders.LoadOrStore(level, enc)
+	actual, loaded := zstdEncoders.LoadOrStore(key, enc)
 	if loaded {
 		_ = enc.Close()
 	}
 	return actual.(*zstd.Encoder), nil
 }
 
-func getZstdDecoder() (*zstd.Decoder, error) {
-	zstdDecOnce.Do(func() {
-		// DecodeAll is concurrency-safe and WithDecoderConcurrency(1) avoids background goroutines.
-		zstdDec, zstdDecErr = zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(64<<20))
-	})
-	return zstdDec, zstdDecErr
+func getZstdDecoder(concurrency int) (*zstd.Decoder, error) {
+	concurrency = normalizeZstdConcurrency(concurrency)
+	if dec, ok := zstdDecoders.Load(concurrency); ok {
+		return dec.(*zstd.Decoder), nil
+	}
+	dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(concurrency), zstd.WithDecoderMaxMemory(64<<20))
+	if err != nil {
+		return nil, err
+	}
+	actual, loaded := zstdDecoders.LoadOrStore(concurrency, dec)
+	if loaded {
+		dec.Close()
+	}
+	return actual.(*zstd.Decoder), nil
 }
 
 // Encoder implements the CompressionCodec interface.
 func (c CompressionZstd) Encoder(w io.Writer) io.WriteCloser {
 	return newBlockEncoder(w, c.BlockSize, func(src []byte) ([]byte, error) {
-		enc, err := getZstdEncoder(c.Level)
+		enc, err := getZstdEncoder(c.Level, c.Concurrency)
 		if err != nil {
 			return nil, err
 		}
@@ -508,7 +531,7 @@ func (c CompressionZstd) Decoder(r io.Reader) io.Reader {
 	return &blockDecoder{
 		src: r,
 		decompress: func(src, dst []byte) ([]byte, error) {
-			dec, err := getZstdDecoder()
+			dec, err := getZstdDecoder(c.Concurrency)
 			if err != nil {
 				return nil, err
 			}

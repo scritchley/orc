@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -353,6 +354,7 @@ const (
 )
 
 type TypeDescription struct {
+	idMu       sync.Mutex
 	category   Category
 	parent     *TypeDescription
 	children   []*TypeDescription
@@ -480,21 +482,44 @@ func (t *TypeDescription) Columns() []string {
 	return t.fieldNames
 }
 
+func (t *TypeDescription) root() *TypeDescription {
+	root := t
+	for root.parent != nil {
+		root = root.parent
+	}
+	return root
+}
+
 func (t *TypeDescription) getID() int {
-	if t.id == -1 {
-		root := t
-		for root.parent != nil {
-			root = root.parent
-		}
+	root := t.root()
+	root.idMu.Lock()
+	defer root.idMu.Unlock()
+	if root.id == -1 {
 		root.assignIDs(0)
 	}
 	return t.id
 }
 
+func (t *TypeDescription) getMaxID() int {
+	root := t.root()
+	root.idMu.Lock()
+	defer root.idMu.Unlock()
+	if root.id == -1 {
+		root.assignIDs(0)
+	}
+	return t.maxId
+}
+
 func (t *TypeDescription) getChildrenIDs() []int {
-	min := t.getID()
+	root := t.root()
+	root.idMu.Lock()
+	defer root.idMu.Unlock()
+	if root.id == -1 {
+		root.assignIDs(0)
+	}
+	min := t.id
 	max := t.maxId
-	ids := make([]int, max-min, max-min)
+	ids := make([]int, max-min)
 	for i := range ids {
 		ids[i] = min + i + 1
 	}
@@ -580,7 +605,7 @@ func (t *TypeDescription) printJSONToBuffer(prefix string, buf *bytes.Buffer, in
 	buf.WriteString("\", \"id\": ")
 	buf.WriteString(fmt.Sprint(t.getID()))
 	buf.WriteString(", \"max\": ")
-	buf.WriteString(fmt.Sprint(t.maxId))
+	buf.WriteString(fmt.Sprint(t.getMaxID()))
 	switch t.category.name {
 	case CategoryDecimal.name:
 		buf.WriteString(", \"precision\": ")

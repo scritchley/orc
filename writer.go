@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 
 	gproto "github.com/golang/protobuf/proto"
 	"github.com/wgzhao/orc-go/proto"
@@ -33,7 +34,10 @@ var (
 	stripeCheckRowInterval uint64 = 1000
 )
 
+// Writer writes ORC files. Its methods are safe for concurrent use and
+// serialize concurrent Write, Flush and Close calls.
 type Writer struct {
+	mu                   sync.Mutex
 	schema               *TypeDescription
 	streams              streamWriterMap
 	w                    io.Writer
@@ -172,6 +176,8 @@ func (w *Writer) Schema() *TypeDescription {
 }
 
 func (w *Writer) Write(values ...interface{}) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.closed {
 		return errWriterClosed
 	}
@@ -193,6 +199,8 @@ func (w *Writer) Write(values ...interface{}) error {
 
 // Flush the current stripe to the underlying Writer
 func (w *Writer) Flush() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.closed {
 		return errWriterClosed
 	}
@@ -519,6 +527,8 @@ func (w *Writer) writeStripe() error {
 }
 
 func (w *Writer) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.closed {
 		return nil
 	}
