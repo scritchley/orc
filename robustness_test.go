@@ -9,7 +9,7 @@ import (
 	"os"
 	"testing"
 
-	gproto "github.com/golang/protobuf/proto"
+	gproto "google.golang.org/protobuf/proto"
 
 	"github.com/wgzhao/orc-go/proto"
 )

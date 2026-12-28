@@ -7,8 +7,8 @@ import (
 	"io"
 	"sync"
 
-	gproto "github.com/golang/protobuf/proto"
 	"github.com/wgzhao/orc-go/proto"
+	gproto "google.golang.org/protobuf/proto"
 )
 
 var errWriterClosed = errors.New("orc writer is closed")
