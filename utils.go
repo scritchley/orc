@@ -159,22 +159,26 @@ func readSignedVInt(r io.ByteReader) (int64, error) {
 
 // readerUnsignedVInt reads an unsigned variable width integer from ByteReader r.
 func readUnsignedVInt(r io.ByteReader) (int64, error) {
-	var result int64
-	var offset int
-	b := int64(0x80)
-	for (b & 0x80) != 0 {
+	var result uint64
+	var offset uint
+	for i := 0; ; i++ {
+		if i >= 10 {
+			return int64(result), ErrCorrupt
+		}
 		nb, err := r.ReadByte()
 		if err != nil {
-			return result, err
+			return int64(result), err
 		}
-		b = int64(nb)
-		if b == -1 {
-			return result, ErrEOFUnsignedVInt
+		if i == 9 && ((nb&0x80) != 0 || nb > 1) {
+			return int64(result), ErrCorrupt
 		}
-		result |= (b & 0x7f) << uint64(offset)
+		result |= uint64(nb&0x7f) << offset
+		if (nb & 0x80) == 0 {
+			break
+		}
 		offset += 7
 	}
-	return result, nil
+	return int64(result), nil
 }
 
 func readBitPackedInts(buffer []int64, offset int, length int, bitSize int, r io.ByteReader) error {
@@ -723,22 +727,26 @@ func writeVslong(w io.ByteWriter, value int64) error {
 }
 
 func readVulong(r io.ByteReader) (int64, error) {
-	var result int64
-	var offset int
-	b := int64(0x80)
-	for (b & 0x80) != 0 {
+	var result uint64
+	var offset uint
+	for i := 0; ; i++ {
+		if i >= 10 {
+			return int64(result), ErrCorrupt
+		}
 		nb, err := r.ReadByte()
 		if err != nil {
-			return result, err
+			return int64(result), err
 		}
-		b = int64(nb)
-		if b == -1 {
-			return result, ErrEOFUnsignedVInt
+		if i == 9 && ((nb&0x80) != 0 || nb > 1) {
+			return int64(result), ErrCorrupt
 		}
-		result |= (b & 0x7f) << uint64(offset)
+		result |= uint64(nb&0x7f) << offset
+		if (nb & 0x80) == 0 {
+			break
+		}
 		offset += 7
 	}
-	return result, nil
+	return int64(result), nil
 }
 
 func readVslong(r io.ByteReader) (int64, error) {

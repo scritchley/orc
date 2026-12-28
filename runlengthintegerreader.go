@@ -92,6 +92,9 @@ func (r *RunLengthIntegerReader) ReadByte() (byte, error) {
 }
 
 func (r *RunLengthIntegerReader) Next() bool {
+	if r.err != nil {
+		return false
+	}
 	return r.used != r.numLiterals || r.available() == nil
 }
 
@@ -100,6 +103,7 @@ func (r *RunLengthIntegerReader) Int() int64 {
 	if r.used == r.numLiterals {
 		err := r.readValues()
 		if err != nil {
+			r.err = err
 			return 0
 		}
 	}
@@ -107,6 +111,10 @@ func (r *RunLengthIntegerReader) Int() int64 {
 		result = r.literals[0] + int64(r.used*r.delta)
 		r.used++
 	} else {
+		if r.used < 0 || r.used >= r.numLiterals || r.used >= len(r.literals) {
+			r.err = ErrCorrupt
+			return 0
+		}
 		result = r.literals[r.used]
 		r.used++
 	}

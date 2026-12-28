@@ -37,5 +37,11 @@ func Open(filepath string) (*Reader, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewReader(fileReader{f})
+	r, err := NewReader(fileReader{f})
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	r.closer = f
+	return r, nil
 }

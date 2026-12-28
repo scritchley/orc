@@ -76,6 +76,7 @@ type CompressionZlibDecoder struct {
 	decoded     io.Reader
 	isOriginal  bool
 	chunkLength int
+	chunkRead   int
 	remaining   int64
 }
 
@@ -84,8 +85,12 @@ func (c *CompressionZlibDecoder) readHeader() error {
 	if err != nil {
 		return err
 	}
+	if chunkLength > maxChunkLength {
+		return ErrCorrupt
+	}
 	c.isOriginal = isOriginal
 	c.chunkLength = chunkLength
+	c.chunkRead = 0
 	if !c.isOriginal {
 		c.decoded = flate.NewReader(io.LimitReader(c.source, int64(c.chunkLength)))
 	} else {
@@ -102,6 +107,10 @@ func (c *CompressionZlibDecoder) Read(p []byte) (int, error) {
 			}
 		}
 		n, err := c.decoded.Read(p)
+		c.chunkRead += n
+		if c.chunkRead > maxChunkLength {
+			return 0, fmt.Errorf("decompressed chunk exceeds limit of %d bytes", maxChunkLength)
+		}
 		if err == io.EOF {
 			c.decoded = nil
 			if n > 0 {
@@ -331,6 +340,9 @@ func (d *blockDecoder) Read(p []byte) (int, error) {
 		if err != nil {
 			return 0, err
 		}
+		if len(decoded) > maxChunkLength {
+			return 0, fmt.Errorf("decompressed chunk exceeds limit of %d bytes", maxChunkLength)
+		}
 		d.cur = decoded
 	}
 	n := copy(p, d.cur)
@@ -445,7 +457,7 @@ func getZstdEncoder(level zstd.EncoderLevel) (*zstd.Encoder, error) {
 func getZstdDecoder() (*zstd.Decoder, error) {
 	zstdDecOnce.Do(func() {
 		// DecodeAll is concurrency-safe and WithDecoderConcurrency(1) avoids background goroutines.
-		zstdDec, zstdDecErr = zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
+		zstdDec, zstdDecErr = zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(64<<20))
 	})
 	return zstdDec, zstdDecErr
 }

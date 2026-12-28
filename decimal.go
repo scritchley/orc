@@ -82,9 +82,13 @@ func zigzagEncodeBigInt(i *big.Int) *big.Int {
 // decodeBase128Varint decodes an unbounded Base128 varint
 // from r, returning a big.Int or an error.
 func decodeBase128Varint(r io.ByteReader) (*big.Int, error) {
+	const maxVarintBytes = 256
 	var result, part big.Int
 	var offset uint
-	for {
+	for i := 0; ; i++ {
+		if i >= maxVarintBytes {
+			return nil, ErrCorrupt
+		}
 		nb, err := r.ReadByte()
 		if err != nil {
 			return nil, err
