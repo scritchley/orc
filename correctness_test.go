@@ -2,10 +2,13 @@ package orc
 
 import (
 	"bytes"
+	"io"
 	"math/big"
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/wgzhao/orc-go/proto"
 )
 
 func readAllRows(t *testing.T, schema *TypeDescription, rows [][]interface{}, codec CompressionCodec) [][]interface{} {
@@ -405,4 +408,73 @@ func bigIntFromString(s string) *big.Int {
 		panic("invalid big int: " + s)
 	}
 	return v
+}
+
+func TestPreEpochTimestampEncodingIsTruncatedTowardZero(t *testing.T) {
+	schema, err := ParseSchema("struct<ts:timestamp>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := []time.Time{
+		time.Unix(0, -876543211).UTC(),
+		time.Unix(0, -500000000).UTC(),
+		time.Unix(0, -1).UTC(),
+		time.Date(2014, 12, 31, 23, 59, 59, 123456789, time.UTC),
+		time.Date(1969, 12, 31, 23, 59, 59, 999999999, time.UTC),
+	}
+	var buf bytes.Buffer
+	w, err := NewWriter(&buf, SetSchema(schema), SetCompression(CompressionNone{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ts := range inputs {
+		if err := w.Write(ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := NewReader(&bytesSizedReaderAt{bytes.NewBuffer(buf.Bytes())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stripe, err := r.getStripe(0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataStream, _ := io.ReadAll(stripe.get(streamName{1, proto.Stream_DATA}))
+	secondaryStream, _ := io.ReadAll(stripe.get(streamName{1, proto.Stream_SECONDARY}))
+	dataReader := NewRunLengthIntegerReaderV2(bytes.NewReader(dataStream), true, false)
+	secondaryReader := NewRunLengthIntegerReaderV2(bytes.NewReader(secondaryStream), false, false)
+	for i, want := range inputs {
+		if !dataReader.Next() || !secondaryReader.Next() {
+			t.Fatalf("row %d: missing encoded value (data err=%v secondary err=%v)", i, dataReader.Err(), secondaryReader.Err())
+		}
+		secs := dataReader.Int()
+		rawNanos := secondaryReader.Int()
+		zeros := rawNanos & 0x7
+		nanos := rawNanos >> 3
+		if zeros != 0 {
+			for j := int64(0); j <= zeros; j++ {
+				nanos *= 10
+			}
+		}
+		// Reassemble using the standard ORC signed-seconds + signed-nanos rule.
+		got := time.Unix(TimestampBaseSeconds+secs, nanos).UTC()
+		if !got.Equal(want) {
+			t.Fatalf("row %d: encoded secs=%d nanos=%d decodes to %s, want %s",
+				i, secs, nanos, got.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano))
+		}
+		if want.Equal(time.Unix(0, -876543211).UTC()) {
+			if secs != -TimestampBaseSeconds || nanos != -876543211 {
+				t.Fatalf("pre-epoch split = (%d, %d), want (%d, %d)",
+					secs, nanos, -TimestampBaseSeconds, int64(-876543211))
+			}
+		}
+	}
+	if dataReader.Err() != nil && dataReader.Err() != io.EOF {
+		t.Fatal(dataReader.Err())
+	}
 }

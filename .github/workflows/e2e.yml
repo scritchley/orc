@@ -1,0 +1,77 @@
+name: E2E ORC compatibility
+
+on:
+  push:
+    branches:
+      - master
+      - main
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+  pull_request:
+    branches:
+      - master
+      - main
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install reference ORC implementation (PyArrow)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r e2e/requirements.txt
+
+      - name: Run E2E write/read accuracy tests
+        env:
+          ORC_E2E_PYTHON: python
+          ORC_E2E_ARTIFACT_DIR: ${{ github.workspace }}/e2e-artifacts
+        run: go test -tags=e2e -v ./e2e/...
+
+      - name: Verify E2E report artifact
+        if: success()
+        env:
+          ORC_E2E_ARTIFACT_DIR: ${{ github.workspace }}/e2e-artifacts
+        run: |
+          python - <<'PY'
+          import json, os
+
+          report_path = os.path.join(os.environ["ORC_E2E_ARTIFACT_DIR"], "report.json")
+          with open(report_path, encoding="utf-8") as f:
+              report = json.load(f)
+          assert report["expected_rows"] == 1200, report["expected_rows"]
+          assert len(report["checks"]) == 10, len(report["checks"])
+          assert all(c["status"] == "ok" for c in report["checks"]), report["checks"]
+          print(
+              "Verified E2E report:",
+              len(report["checks"]),
+              "checks, pyarrow",
+              report["pyarrow_version"],
+          )
+          PY
+
+      - name: Upload E2E artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: orc-e2e-artifacts
+          path: e2e-artifacts/
+          if-no-files-found: warn
+          retention-days: 14
