@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/big"
 	"reflect"
 	"time"
 
@@ -304,39 +305,69 @@ func (w *IntegerTreeWriter) Encoding() *proto.ColumnEncoding {
 // StructTreeWriter is a TreeWriter implementation that can write a struct column type.
 type StructTreeWriter struct {
 	BaseTreeWriter
-	children []TreeWriter
+	children   []TreeWriter
+	fieldNames []string
 }
 
 // NewStructTreeWriter returns a StructTreeWriter using the provided io.Writer and children
-// TreeWriters. It additionally returns an error if one occurs.
-func NewStructTreeWriter(category Category, codec CompressionCodec, children []TreeWriter) (*StructTreeWriter, error) {
+// TreeWriters. It additionally returns an error if one occurs. Optional fieldNames
+// enable writing Struct values as maps keyed by field name.
+func NewStructTreeWriter(category Category, codec CompressionCodec, children []TreeWriter, fieldNames ...string) (*StructTreeWriter, error) {
 	return &StructTreeWriter{
 		BaseTreeWriter: NewBaseTreeWriter(category, codec),
 		children:       children,
+		fieldNames:     fieldNames,
 	}, nil
 }
 
 // Write writes a value to the underlying child TreeWriters. It returns
 // an error if one occurs.
 func (s *StructTreeWriter) Write(value interface{}) error {
-	// First write the value to the present column.
-	if err := s.BaseTreeWriter.Write(value); err != nil {
-		return err
+	if value == nil {
+		return s.BaseTreeWriter.Write(nil)
 	}
-	values, ok := value.([]interface{})
-	if !ok {
-		return fmt.Errorf("wrong type for struct tree reader, expected: %T, got: %T", []interface{}{}, value)
+	var values []interface{}
+	switch v := value.(type) {
+	case []interface{}:
+		values = v
+	case Struct:
+		var err error
+		values, err = s.structValues(v)
+		if err != nil {
+			return err
+		}
+	case map[string]interface{}:
+		var err error
+		values, err = s.structValues(v)
+		if err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("wrong type for struct column, expected []interface{}, Struct or map[string]interface{}, got: %T", value)
 	}
 	if len(values) != len(s.children) {
 		return fmt.Errorf("wrong number of values, expected: %v, got: %v", len(s.children), len(values))
 	}
+	if err := s.BaseTreeWriter.Write(values); err != nil {
+		return err
+	}
 	for i := range s.children {
-		err := s.children[i].Write(values[i])
-		if err != nil {
+		if err := s.children[i].Write(values[i]); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (s *StructTreeWriter) structValues(fields map[string]interface{}) ([]interface{}, error) {
+	if len(s.fieldNames) != len(s.children) {
+		return nil, fmt.Errorf("cannot write struct by field name without field names")
+	}
+	values := make([]interface{}, len(s.children))
+	for i, name := range s.fieldNames {
+		values[i] = fields[name]
+	}
+	return values, nil
 }
 
 // Close closes the StructTreeWriter and its child TreeWriters returning an
@@ -746,29 +777,25 @@ func NewListTreeWriter(category Category, codec CompressionCodec, child TreeWrit
 }
 
 func (l *ListTreeWriter) Write(value interface{}) error {
+	if value == nil {
+		return l.BaseTreeWriter.Write(nil)
+	}
+	if reflect.TypeOf(value).Kind() != reflect.Slice {
+		return fmt.Errorf("expected slice, received: %T", value)
+	}
 	if err := l.BaseTreeWriter.Write(value); err != nil {
 		return err
 	}
-	if value == nil {
-		return nil
+	s := reflect.ValueOf(value)
+	if err := l.lengths.WriteInt(int64(s.Len())); err != nil {
+		return err
 	}
-	switch reflect.TypeOf(value).Kind() {
-	case reflect.Slice:
-		s := reflect.ValueOf(value)
-		err := l.lengths.WriteInt(int64(s.Len()))
-		if err != nil {
+	for i := 0; i < s.Len(); i++ {
+		if err := l.child.Write(s.Index(i).Interface()); err != nil {
 			return err
 		}
-		for i := 0; i < s.Len(); i++ {
-			err := l.child.Write(s.Index(i).Interface())
-			if err != nil {
-				return err
-			}
-		}
-		return nil
-	default:
-		return fmt.Errorf("expected slice, received: %T", value)
 	}
+	return nil
 }
 
 func (l *ListTreeWriter) Flush() error {
@@ -835,34 +862,42 @@ func (m *MapTreeWriter) Write(value interface{}) error {
 	if value == nil {
 		return m.BaseTreeWriter.Write(nil)
 	}
-	switch reflect.TypeOf(value).Kind() {
-	case reflect.Map:
-		mm := reflect.ValueOf(value)
-		l := mm.Len()
-		if l == 0 {
-			return m.BaseTreeWriter.Write(nil)
-		}
-		if err := m.BaseTreeWriter.Write(value); err != nil {
+	if entries, ok := value.([]MapEntry); ok {
+		if err := m.BaseTreeWriter.Write(entries); err != nil {
 			return err
 		}
-		err := m.lengths.WriteInt(int64(l))
-		if err != nil {
+		if err := m.lengths.WriteInt(int64(len(entries))); err != nil {
 			return err
 		}
-		for _, k := range mm.MapKeys() {
-			err := m.keys.Write(k.Interface())
-			if err != nil {
+		for _, entry := range entries {
+			if err := m.keys.Write(entry.Key); err != nil {
 				return err
 			}
-			err = m.values.Write(mm.MapIndex(k).Interface())
-			if err != nil {
+			if err := m.values.Write(entry.Value); err != nil {
 				return err
 			}
 		}
 		return nil
-	default:
+	}
+	if reflect.TypeOf(value).Kind() != reflect.Map {
 		return fmt.Errorf("received type: %T not compatible with map column type", value)
 	}
+	mm := reflect.ValueOf(value)
+	if err := m.BaseTreeWriter.Write(value); err != nil {
+		return err
+	}
+	if err := m.lengths.WriteInt(int64(mm.Len())); err != nil {
+		return err
+	}
+	for _, k := range mm.MapKeys() {
+		if err := m.keys.Write(k.Interface()); err != nil {
+			return err
+		}
+		if err := m.values.Write(mm.MapIndex(k).Interface()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (m *MapTreeWriter) Flush() error {
@@ -1055,12 +1090,12 @@ func NewUnionTreeWriter(category Category, codec CompressionCodec, children []Tr
 // Write writes a value to the underlying child TreeWriters. It returns
 // an error if one occurs.
 func (s *UnionTreeWriter) WriteUnion(value UnionValue) error {
+	if value.Tag < 0 || value.Tag >= len(s.children) {
+		return fmt.Errorf("invalid tag: %v", value.Tag)
+	}
 	// First write the value to the present column.
 	if err := s.BaseTreeWriter.Write(value); err != nil {
 		return err
-	}
-	if value.Tag >= len(s.children) || value.Tag < 0 {
-		return fmt.Errorf("invalid tag: %v", value.Tag)
 	}
 	if err := s.dataWriter.WriteByte(uint8(value.Tag)); err != nil {
 		return err
@@ -1069,10 +1104,19 @@ func (s *UnionTreeWriter) WriteUnion(value UnionValue) error {
 }
 
 func (s *UnionTreeWriter) Write(value interface{}) error {
-	if val, ok := value.(UnionValue); ok {
+	switch val := value.(type) {
+	case nil:
+		return s.BaseTreeWriter.Write(nil)
+	case UnionValue:
 		return s.WriteUnion(val)
+	case *UnionValue:
+		if val == nil {
+			return s.BaseTreeWriter.Write(nil)
+		}
+		return s.WriteUnion(*val)
+	default:
+		return fmt.Errorf("cannot write %T to unionvalue column type", value)
 	}
-	return fmt.Errorf("cannot write %T to unionvalue column type", value)
 }
 
 // Close closes the UnionTreeWriter and its child TreeWriters returning an
@@ -1165,7 +1209,7 @@ func (w *DateTreeWriter) Encoding() *proto.ColumnEncoding {
 
 // WriteDate writes an Date value returning an error if one occurs.
 func (w *DateTreeWriter) WriteDate(date time.Time) error {
-	daySinceEpoch := date.Truncate(24*time.Hour).Unix() / 86400
+	daySinceEpoch := time.Date(date.Year(), date.Month(), date.Day(), 0, 0, 0, 0, time.UTC).Unix() / 86400
 	if err := w.dataIntWriter.WriteInt(daySinceEpoch); err != nil {
 		return err
 	}
@@ -1248,7 +1292,7 @@ func (w *ByteTreeWriter) Write(value interface{}) error {
 	case nil:
 		return w.BaseTreeWriter.Write(nil)
 	case byte:
-		if err := w.BaseTreeWriter.Write(int64(v)); err != nil {
+		if err := w.BaseTreeWriter.Write(int64(int8(v))); err != nil {
 			return err
 		}
 		return w.writer.WriteByte(v)
@@ -1381,6 +1425,7 @@ type DecimalTreeWriter struct {
 	data               *BufferedWriter
 	secondary          *BufferedWriter
 	secondaryIntWriter IntegerWriter
+	precision          int
 }
 
 // NewDecimalTreeWriter returns a new DecimalTreeWriter.
@@ -1403,10 +1448,27 @@ func NewDecimalTreeWriter(category Category, codec CompressionCodec) (*DecimalTr
 	}, nil
 }
 
-// WriteDecimal writes a single Decimal value to the DATA and SECONDARY streams.
-func (w *DecimalTreeWriter) WriteDecimal(d Decimal) error {
+func (w *DecimalTreeWriter) validateDecimal(d Decimal) error {
 	if d.Int == nil {
 		return fmt.Errorf("decimal mantissa (Int) must not be nil")
+	}
+	if d.Scale < 0 || d.Scale > maxScale {
+		return fmt.Errorf("decimal scale %d is out of range of 0 .. %d", d.Scale, maxScale)
+	}
+	if w.precision > 0 {
+		var abs big.Int
+		abs.Abs(d.Int)
+		if digits := len(abs.String()); digits > w.precision {
+			return fmt.Errorf("decimal value has %d digits, exceeding precision %d", digits, w.precision)
+		}
+	}
+	return nil
+}
+
+// WriteDecimal writes a single Decimal value to the DATA and SECONDARY streams.
+func (w *DecimalTreeWriter) WriteDecimal(d Decimal) error {
+	if err := w.validateDecimal(d); err != nil {
+		return err
 	}
 	if err := encodeBase128Varint(w.data, d.Int); err != nil {
 		return err
@@ -1420,6 +1482,9 @@ func (w *DecimalTreeWriter) Write(value interface{}) error {
 	case nil:
 		return w.BaseTreeWriter.Write(nil)
 	case Decimal:
+		if err := w.validateDecimal(v); err != nil {
+			return err
+		}
 		if err := w.BaseTreeWriter.Write(v); err != nil {
 			return err
 		}
@@ -1427,6 +1492,9 @@ func (w *DecimalTreeWriter) Write(value interface{}) error {
 	case *Decimal:
 		if v == nil {
 			return w.BaseTreeWriter.Write(nil)
+		}
+		if err := w.validateDecimal(*v); err != nil {
+			return err
 		}
 		if err := w.BaseTreeWriter.Write(*v); err != nil {
 			return err
