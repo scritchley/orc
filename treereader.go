@@ -510,17 +510,21 @@ type MapTreeReader struct {
 	length IntegerReader
 	key    TreeReader
 	value  TreeReader
+	err    error
 }
 
 // Next returns true if another row is available.
 func (m *MapTreeReader) Next() bool {
+	if m.err != nil {
+		return false
+	}
 	if !m.BaseTreeReader.Next() {
 		return false
 	}
 	if !m.BaseTreeReader.IsPresent() {
 		return true
 	}
-	return m.length.Next() && m.key.Next() && m.value.Next()
+	return m.length.Next()
 }
 
 // MapEntry is an individual entry in a Map.
@@ -532,19 +536,51 @@ type MapEntry struct {
 // Map returns the next available row of MapEntries.
 func (m *MapTreeReader) Map() []MapEntry {
 	l := int(m.length.Int())
-	kv := make([]MapEntry, l)
+	if l < 0 {
+		m.err = fmt.Errorf("invalid negative map length: %d", l)
+		return nil
+	}
+	kv := make([]MapEntry, 0, l)
 	for i := 0; i < l; i++ {
-		kv[i] = MapEntry{
-			Key:   m.key.Value(),
-			Value: m.value.Value(),
-		}
-		if i-1 == l {
+		if !m.key.Next() {
+			if err := m.key.Err(); err != nil && err != io.EOF {
+				m.err = err
+			} else {
+				m.err = io.ErrUnexpectedEOF
+			}
 			break
 		}
-		m.key.Next()
-		m.value.Next()
+		if !m.value.Next() {
+			if err := m.value.Err(); err != nil && err != io.EOF {
+				m.err = err
+			} else {
+				m.err = io.ErrUnexpectedEOF
+			}
+			break
+		}
+		kv = append(kv, MapEntry{
+			Key:   m.key.Value(),
+			Value: m.value.Value(),
+		})
 	}
 	return kv
+}
+
+// Err implements the TreeReader interface.
+func (m *MapTreeReader) Err() error {
+	if m.err != nil {
+		return m.err
+	}
+	if err := m.length.Err(); err != nil {
+		return err
+	}
+	if err := m.key.Err(); err != nil {
+		return err
+	}
+	if err := m.value.Err(); err != nil {
+		return err
+	}
+	return m.BaseTreeReader.Err()
 }
 
 // Value implements the TreeReader interface, returning the next available row.
@@ -562,10 +598,10 @@ func NewMapTreeReader(present, length io.Reader, key, value TreeReader, encoding
 		return nil, err
 	}
 	return &MapTreeReader{
-		NewBaseTreeReader(present),
-		lengthReader,
-		key,
-		value,
+		BaseTreeReader: NewBaseTreeReader(present),
+		length:         lengthReader,
+		key:            key,
+		value:          value,
 	}, nil
 }
 
@@ -588,18 +624,26 @@ func (r *ListTreeReader) Next() bool {
 
 func (r *ListTreeReader) List() []interface{} {
 	l := int(r.length.Int())
-	ls := make([]interface{}, l, l)
+	if l < 0 {
+		if r.err == nil {
+			r.err = fmt.Errorf("invalid negative list length: %d", l)
+		}
+		return nil
+	}
+	ls := make([]interface{}, 0, l)
 	if l == 0 {
 		return ls
 	}
-	for i := range ls {
+	for i := 0; i < l; i++ {
 		if !r.value.Next() {
-			if err := r.Err(); err != nil {
+			if err := r.value.Err(); err != nil && err != io.EOF {
 				r.err = err
+			} else if r.err == nil {
+				r.err = io.ErrUnexpectedEOF
 			}
 			break
 		}
-		ls[i] = r.value.Value()
+		ls = append(ls, r.value.Value())
 	}
 	return ls
 }
@@ -616,6 +660,9 @@ func (r *ListTreeReader) Err() error {
 		return r.err
 	}
 	if err := r.length.Err(); err != nil {
+		return err
+	}
+	if err := r.value.Err(); err != nil {
 		return err
 	}
 	return r.BaseTreeReader.Err()

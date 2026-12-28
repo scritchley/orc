@@ -48,8 +48,8 @@ func main() {
 			if err != nil {
 				log.Fatal(err)
 			}
-			for i := range ptrVals {
-				strVals[i] = fmt.Sprint(ptrVals[i])
+			for i := range vals {
+				strVals[i] = fmt.Sprint(vals[i])
 			}
 			err = w.Write(strVals)
 			if err != nil {

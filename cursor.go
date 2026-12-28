@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"io/ioutil"
+	"reflect"
 
 	gproto "github.com/golang/protobuf/proto"
 
@@ -46,12 +47,18 @@ func (c *Cursor) Select(fields ...string) *Cursor {
 
 // SelectStripe retrieves the stream information for the specified stripe.
 func (c *Cursor) SelectStripe(n int) error {
+	if n < 0 {
+		return fmt.Errorf("stripe index %d must not be negative", n)
+	}
 	stripe, err := c.Reader.getStripe(n, c.included...)
 	if err != nil {
 		return err
 	}
 	c.Stripe = stripe
-	c.stripeOffset = n
+	c.stripeOffset = n + 1
+	c.currentRow = 0
+	c.nextVal = nil
+	c.err = nil
 	return c.prepareStreamReaders()
 }
 
@@ -133,13 +140,26 @@ func (c *Cursor) Row() []interface{} {
 	return c.nextVal
 }
 
-// Scan assigns the values returned by the readers to the destination slice.
+// Scan assigns the values returned by the readers to the destination pointers.
 func (c *Cursor) Scan(dest ...interface{}) error {
 	if len(dest) != len(c.readers) {
 		return fmt.Errorf("expected destination slice of length %v got %v", len(c.readers), len(dest))
 	}
 	for i, v := range c.nextVal {
-		dest[i] = v
+		dv := reflect.ValueOf(dest[i])
+		if !dv.IsValid() || dv.Kind() != reflect.Ptr || dv.IsNil() {
+			return fmt.Errorf("destination %d must be a non-nil pointer, got %T", i, dest[i])
+		}
+		elem := dv.Elem()
+		if v == nil {
+			elem.Set(reflect.Zero(elem.Type()))
+			continue
+		}
+		vv := reflect.ValueOf(v)
+		if !vv.Type().AssignableTo(elem.Type()) {
+			return fmt.Errorf("cannot scan column %d value of type %T into %s", i, v, elem.Type())
+		}
+		elem.Set(vv)
 	}
 	return nil
 }

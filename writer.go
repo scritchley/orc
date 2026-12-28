@@ -2,12 +2,15 @@ package orc
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 
 	gproto "github.com/golang/protobuf/proto"
 	"github.com/wgzhao/orc-go/proto"
 )
+
+var errWriterClosed = errors.New("orc writer is closed")
 
 var (
 	magic = "ORC"
@@ -53,6 +56,7 @@ type Writer struct {
 	indexOffset          uint64
 	chunkOffset          uint64
 	compressionCodec     CompressionCodec
+	closed               bool
 }
 
 func ptrInt64(i int64) *int64 {
@@ -151,6 +155,9 @@ func NewWriter(w io.Writer, fns ...WriterConfigFunc) (*Writer, error) {
 			return nil, err
 		}
 	}
+	if writer.schema == nil {
+		return nil, errors.New("schema is required")
+	}
 	// Initialise the ORC file.
 	err := writer.init()
 	if err != nil {
@@ -164,12 +171,14 @@ func (w *Writer) Schema() *TypeDescription {
 }
 
 func (w *Writer) Write(values ...interface{}) error {
-	w.stripeRows++
-	w.totalRows++
-	err := w.treeWriter.Write(values)
-	if err != nil {
+	if w.closed {
+		return errWriterClosed
+	}
+	if err := w.treeWriter.Write(values); err != nil {
 		return err
 	}
+	w.stripeRows++
+	w.totalRows++
 	if w.totalRows%stripeCheckRowInterval == 0 {
 		if w.treeWriters.size() >= w.stripeTargetSize {
 			return w.writeStripe()
@@ -183,6 +192,9 @@ func (w *Writer) Write(values ...interface{}) error {
 
 // Flush the current stripe to the underlying Writer
 func (w *Writer) Flush() error {
+	if w.closed {
+		return errWriterClosed
+	}
 	return w.writeStripe()
 }
 
@@ -506,6 +518,10 @@ func (w *Writer) writeStripe() error {
 }
 
 func (w *Writer) Close() error {
+	if w.closed {
+		return nil
+	}
+	w.closed = true
 	if err := w.writeStripe(); err != nil {
 		return err
 	}

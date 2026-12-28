@@ -36,7 +36,7 @@ func createTreeWriter(codec CompressionCodec, schema *TypeDescription, writers w
 			}
 			children = append(children, childWriter)
 		}
-		treeWriter, err = NewStructTreeWriter(category, codec, children)
+		treeWriter, err = NewStructTreeWriter(category, codec, children, schema.fieldNames...)
 		if err != nil {
 			return nil, err
 		}
@@ -62,6 +62,9 @@ func createTreeWriter(codec CompressionCodec, schema *TypeDescription, writers w
 		}
 	case CategoryDecimal:
 		treeWriter, err = NewDecimalTreeWriter(category, codec)
+		if err == nil {
+			treeWriter.(*DecimalTreeWriter).precision = schema.precision
+		}
 		if err != nil {
 			return nil, err
 		}
