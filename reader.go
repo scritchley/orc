@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/ioutil"
 
 	gproto "github.com/golang/protobuf/proto"
 
@@ -20,6 +19,11 @@ var (
 
 const (
 	maxPostScriptSize = 256
+	// maxMetadataSize bounds decompressed metadata, footer and stripe footer sizes.
+	maxMetadataSize = 64 << 20
+	// maxStripeStreamSize bounds the decompressed size of a single stripe stream.
+	maxStripeStreamSize = 512 << 20
+	maxSchemaDepth      = 64
 )
 
 type SizedReaderAt interface {
@@ -29,6 +33,7 @@ type SizedReaderAt interface {
 
 type Reader struct {
 	r                        SizedReaderAt
+	closer                   io.Closer
 	postScript               *proto.PostScript
 	footer                   *proto.Footer
 	metadata                 *proto.Metadata
@@ -78,106 +83,124 @@ func (r *Reader) Metadata() *proto.Metadata {
 	return r.metadata
 }
 
-func (r *Reader) extractMetaInfoFromFooter() error {
+func readAllLimited(r io.Reader, max int64) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > max {
+		return nil, fmt.Errorf("decompressed data exceeds limit of %d bytes", max)
+	}
+	return b, nil
+}
 
-	size := int(r.r.Size())
-	psPlusByte := maxPostScriptSize + 1
+func (r *Reader) extractMetaInfoFromFooter() error {
+	size := r.r.Size()
+	if size < int64(len(magic)+1) {
+		return fmt.Errorf("invalid ORC file: size %d is too small", size)
+	}
+	var header [3]byte
+	if _, err := r.r.ReadAt(header[:], 0); err != nil {
+		return err
+	}
+	if string(header[:]) != magic {
+		return fmt.Errorf("invalid ORC file magic: %q", header[:])
+	}
+
+	psPlusByte := int64(maxPostScriptSize + 1)
 	if psPlusByte > size {
 		psPlusByte = size
 	}
 
 	// Read the last 256 bytes into buffer to get postscript
-	postScriptBytes := make([]byte, psPlusByte, psPlusByte)
-	sr := io.NewSectionReader(r.r, int64(size-psPlusByte), int64(psPlusByte)) // Use constant
-	_, err := io.ReadFull(sr, postScriptBytes)
-	if err != nil {
+	postScriptBytes := make([]byte, psPlusByte)
+	sr := io.NewSectionReader(r.r, size-psPlusByte, psPlusByte)
+	if _, err := io.ReadFull(sr, postScriptBytes); err != nil {
 		return err
 	}
 	psLen := int(postScriptBytes[len(postScriptBytes)-1])
+	if psLen == 0 || psLen > len(postScriptBytes)-1 {
+		return fmt.Errorf("invalid postscript length %d", psLen)
+	}
 	psOffset := len(postScriptBytes) - 1 - psLen
 	r.postScript = &proto.PostScript{}
-	err = gproto.Unmarshal(postScriptBytes[psOffset:psOffset+psLen], r.postScript)
-	if err != nil {
+	if err := gproto.Unmarshal(postScriptBytes[psOffset:psOffset+psLen], r.postScript); err != nil {
+		return err
+	}
+	if r.postScript.GetMagic() != magic {
+		return fmt.Errorf("invalid postscript magic: %q", r.postScript.GetMagic())
+	}
+
+	psEnd := size - int64(psLen) - 1
+	footerLength64 := r.postScript.GetFooterLength()
+	if footerLength64 > uint64(psEnd) || footerLength64 > maxMetadataSize {
+		return fmt.Errorf("invalid footer length %d", footerLength64)
+	}
+	footerLength := int64(footerLength64)
+	footerOffset := psEnd - footerLength
+
+	metadataLength64 := r.postScript.GetMetadataLength()
+	if metadataLength64 > uint64(footerOffset) || metadataLength64 > maxMetadataSize {
+		return fmt.Errorf("invalid metadata length %d", metadataLength64)
+	}
+	metadataLength := int64(metadataLength64)
+	metadataOffset := footerOffset - metadataLength
+
+	metadataBytes := make([]byte, metadataLength)
+	metadataReader := io.NewSectionReader(r.r, metadataOffset, metadataLength)
+	if _, err := io.ReadFull(metadataReader, metadataBytes); err != nil {
 		return err
 	}
 
-	// Get the offset and length of the footer and preallocate a byte slice.
-	footerLength := int(r.postScript.GetFooterLength())
-	footerBytes := make([]byte, footerLength, footerLength)
-	footerOffset := size - psLen - 1 - footerLength
-
-	// Get the offset and length of the metadata and preallocate a byte slice.
-	metadataLength := int(r.postScript.GetMetadataLength())
-	metadataBytes := make([]byte, metadataLength, metadataLength)
-	metadataOffset := size - psLen - 1 - footerLength - metadataLength
-
-	// Create a section reader containing the metadata and read into the byte slice.
-	metadataReader := io.NewSectionReader(r.r, int64(metadataOffset), int64(metadataLength))
-	_, err = io.ReadFull(metadataReader, metadataBytes)
-	if err != nil {
+	footerBytes := make([]byte, footerLength)
+	footerReader := io.NewSectionReader(r.r, footerOffset, footerLength)
+	if _, err := io.ReadFull(footerReader, footerBytes); err != nil {
 		return err
 	}
 
-	// Create a section reader containing the footer and read into the byte slice.
-	footerReader := io.NewSectionReader(r.r, int64(footerOffset), int64(footerLength))
-	_, err = io.ReadFull(footerReader, footerBytes)
-	if err != nil {
-		return err
-	}
-
-	// Retrieve the CompressionCodec.
 	codec, err := r.getCodec()
 	if err != nil {
 		return err
 	}
 
-	// Decode the metadata into a new byte slice.
 	metadataDecoder := codec.Decoder(bytes.NewReader(metadataBytes))
-	decodedMetadataBytes, err := ioutil.ReadAll(metadataDecoder)
+	decodedMetadataBytes, err := readAllLimited(metadataDecoder, maxMetadataSize)
 	if err != nil {
 		return err
 	}
-
-	// Unmarshal the metadata and store against the reader.
 	r.metadata = &proto.Metadata{}
-	err = gproto.Unmarshal(decodedMetadataBytes, r.metadata)
-	if err != nil {
+	if err := gproto.Unmarshal(decodedMetadataBytes, r.metadata); err != nil {
 		return err
 	}
 
-	// Decode the footer into a new byte slice.
 	footerDecoder := codec.Decoder(bytes.NewReader(footerBytes))
-	decodedFooterBytes, err := ioutil.ReadAll(footerDecoder)
+	decodedFooterBytes, err := readAllLimited(footerDecoder, maxMetadataSize)
 	if err != nil {
 		return err
 	}
-
-	// Unmarshal the footer and store against the reader.
 	r.footer = &proto.Footer{}
-	err = gproto.Unmarshal(decodedFooterBytes, r.footer)
-	if err != nil {
+	if err := gproto.Unmarshal(decodedFooterBytes, r.footer); err != nil {
 		return err
 	}
 
-	// Determine the schema of the file
 	types, err := r.getTypes()
 	if err != nil {
 		return err
 	}
-
 	r.schema, err = r.createSchema(types, 0)
 	if err != nil {
 		return err
 	}
-
 	return nil
-
 }
 
 func (r *Reader) getStripe(stripeNum int, included ...int) (*Stripe, error) {
 	stripes, err := r.getStripes()
 	if err != nil {
 		return nil, err
+	}
+	if stripeNum < 0 {
+		return nil, fmt.Errorf("stripe index %d must not be negative", stripeNum)
 	}
 	if stripeNum >= len(stripes) {
 		return nil, io.EOF
@@ -191,9 +214,25 @@ func (r *Reader) getStripe(stripeNum int, included ...int) (*Stripe, error) {
 }
 
 func (r *Reader) createSchema(types []*proto.Type, rootColumn int) (*TypeDescription, error) {
+	return r.createSchemaAt(types, rootColumn, 0, make(map[int]bool))
+}
+
+func (r *Reader) createSchemaAt(types []*proto.Type, rootColumn, depth int, visiting map[int]bool) (*TypeDescription, error) {
 	if len(types) == 0 {
 		return nil, errNoTypes
 	}
+	if rootColumn < 0 || rootColumn >= len(types) {
+		return nil, fmt.Errorf("type index %d out of range [0,%d)", rootColumn, len(types))
+	}
+	if depth > maxSchemaDepth {
+		return nil, fmt.Errorf("schema nesting exceeds maximum depth of %d", maxSchemaDepth)
+	}
+	if visiting[rootColumn] {
+		return nil, fmt.Errorf("cyclic schema type reference at index %d", rootColumn)
+	}
+	visiting[rootColumn] = true
+	defer delete(visiting, rootColumn)
+
 	var td *TypeDescription
 	var err error
 	root := types[rootColumn]
@@ -271,7 +310,7 @@ func (r *Reader) createSchema(types []*proto.Type, rootColumn int) (*TypeDescrip
 		if len(subTypes) != 1 {
 			return nil, fmt.Errorf("unexpected number of subtypes for list: %v", len(subTypes))
 		}
-		child, err := r.createSchema(types, int(subTypes[0]))
+		child, err := r.createSchemaAt(types, int(subTypes[0]), depth+1, visiting)
 		if err != nil {
 			return nil, err
 		}
@@ -281,11 +320,11 @@ func (r *Reader) createSchema(types []*proto.Type, rootColumn int) (*TypeDescrip
 		if len(subTypes) != 2 {
 			return nil, fmt.Errorf("unexpected number of subtypes for map: %v", len(subTypes))
 		}
-		key, err := r.createSchema(types, int(subTypes[0]))
+		key, err := r.createSchemaAt(types, int(subTypes[0]), depth+1, visiting)
 		if err != nil {
 			return nil, err
 		}
-		value, err := r.createSchema(types, int(subTypes[1]))
+		value, err := r.createSchemaAt(types, int(subTypes[1]), depth+1, visiting)
 		if err != nil {
 			return nil, err
 		}
@@ -297,12 +336,11 @@ func (r *Reader) createSchema(types []*proto.Type, rootColumn int) (*TypeDescrip
 		}
 		subTypes := root.GetSubtypes()
 		for f := 0; f < len(subTypes); f++ {
-			child, err := r.createSchema(types, int(subTypes[f]))
+			child, err := r.createSchemaAt(types, int(subTypes[f]), depth+1, visiting)
 			if err != nil {
 				return nil, err
 			}
-			err = td.addUnionChild(child)
-			if err != nil {
+			if err := td.addUnionChild(child); err != nil {
 				return nil, err
 			}
 		}
@@ -314,13 +352,15 @@ func (r *Reader) createSchema(types []*proto.Type, rootColumn int) (*TypeDescrip
 		}
 		subTypes := root.GetSubtypes()
 		fieldNames := root.GetFieldNames()
+		if len(fieldNames) != len(subTypes) {
+			return nil, fmt.Errorf("struct has %d field names but %d subtypes", len(fieldNames), len(subTypes))
+		}
 		for f := 0; f < len(subTypes); f++ {
-			child, err := r.createSchema(types, int(subTypes[f]))
+			child, err := r.createSchemaAt(types, int(subTypes[f]), depth+1, visiting)
 			if err != nil {
 				return nil, err
 			}
-			err = td.addField(fieldNames[f], child)
-			if err != nil {
+			if err := td.addField(fieldNames[f], child); err != nil {
 				return nil, err
 			}
 		}
@@ -345,7 +385,12 @@ func (r *Reader) getStripes() ([]*proto.StripeInformation, error) {
 }
 
 func (r *Reader) Close() error {
-	return nil
+	if r.closer == nil {
+		return nil
+	}
+	closer := r.closer
+	r.closer = nil
+	return closer.Close()
 }
 
 func (r *Reader) Select(fields ...string) *Cursor {
@@ -390,10 +435,23 @@ func (s *Stripe) FromReader(r *Reader) error {
 }
 
 func (s *Stripe) unmarshalStripeFooter(r *Reader) error {
-	// Unmarshal the stripe footer
-	stripeOffset := int64(s.GetOffset())
-	stripeFooterOffset := stripeOffset + int64(s.GetIndexLength()+s.GetDataLength())
-	stripeFooterLength := int64(s.GetFooterLength())
+	fileSize := r.r.Size()
+	offset64 := s.GetOffset()
+	if offset64 > uint64(fileSize) {
+		return fmt.Errorf("invalid stripe offset %d for file size %d", offset64, fileSize)
+	}
+	stripeOffset := int64(offset64)
+	indexLen64 := s.GetIndexLength()
+	dataLen64 := s.GetDataLength()
+	if indexLen64 > uint64(fileSize-stripeOffset) || dataLen64 > uint64(fileSize-stripeOffset)-indexLen64 {
+		return fmt.Errorf("invalid stripe data lengths")
+	}
+	stripeFooterOffset := stripeOffset + int64(indexLen64) + int64(dataLen64)
+	footerLen64 := s.GetFooterLength()
+	if footerLen64 > uint64(fileSize-stripeFooterOffset) || footerLen64 > maxMetadataSize {
+		return fmt.Errorf("invalid stripe footer length %d", footerLen64)
+	}
+	stripeFooterLength := int64(footerLen64)
 	stripeFooterReader := io.NewSectionReader(r.r, stripeFooterOffset, stripeFooterLength)
 
 	codec, err := r.getCodec()
@@ -401,21 +459,17 @@ func (s *Stripe) unmarshalStripeFooter(r *Reader) error {
 		return err
 	}
 
-	// Decode the footer into a new byte slice.
 	stripeFooterDecoded := codec.Decoder(stripeFooterReader)
-	decodedStripeFooterBytes, err := ioutil.ReadAll(stripeFooterDecoded)
+	decodedStripeFooterBytes, err := readAllLimited(stripeFooterDecoded, maxMetadataSize)
 	if err != nil {
 		return err
 	}
 
-	// Unmarshal the footer and store against the reader.
 	stripeFooter := &proto.StripeFooter{}
-	err = gproto.Unmarshal(decodedStripeFooterBytes, stripeFooter)
-	if err != nil {
+	if err := gproto.Unmarshal(decodedStripeFooterBytes, stripeFooter); err != nil {
 		return err
 	}
 
-	// Store the columns and their encoding types so that we can access them later.
 	columns := stripeFooter.GetColumns()
 	for i, column := range columns {
 		s.columns[i] = column
@@ -428,43 +482,38 @@ func (s *Stripe) unmarshalStripeFooter(r *Reader) error {
 		return io.EOF
 	}
 
-	// Iterate through the streams and allocate byte buffers for each.
 	for _, stream := range streamsProto {
-		// Get the columnID for the stream
 		columnID := int(stream.GetColumn())
-		// Determine the streams length
-		streamLength := int64(stream.GetLength())
-		// Determine if this stream should be included
+		streamLength64 := stream.GetLength()
+		remaining := fileSize - streamOffset
+		if streamLength64 > uint64(remaining) {
+			return fmt.Errorf("stream length %d exceeds remaining file size %d", streamLength64, remaining)
+		}
+		streamLength := int64(streamLength64)
 		var include bool
 		for i := range s.included {
 			if s.included[i] == columnID {
 				include = true
+				break
 			}
 		}
-		// Only allocate buffers for columns that we are planning to read.
 		if include {
-			// Create a new section reader for the length of the stream.
 			streamReader := io.NewSectionReader(r.r, streamOffset, streamLength)
-			// Retrieve the codec
-			codec, err := r.getCodec()
-			if err != nil {
-				return err
-			}
 			dec := codec.Decoder(streamReader)
-			// Copy the stream into a buffer.
 			var streamBuf bytes.Buffer
-			_, err = io.Copy(&streamBuf, dec)
+			n, err := io.Copy(&streamBuf, io.LimitReader(dec, maxStripeStreamSize+1))
 			if err != nil {
 				return err
 			}
-			// Store the byte buffer within the streamMap using a streamName.
+			if n > maxStripeStreamSize {
+				return fmt.Errorf("decompressed stream exceeds limit of %d bytes", int64(maxStripeStreamSize))
+			}
 			name := streamName{
-				columnID: int(stream.GetColumn()),
+				columnID: columnID,
 				kind:     stream.GetKind(),
 			}
 			s.streamMap.set(name, &streamBuf)
 		}
-		// Increment the streamOffset for the next stream.
 		streamOffset += streamLength
 	}
 
@@ -472,7 +521,7 @@ func (s *Stripe) unmarshalStripeFooter(r *Reader) error {
 }
 
 func (s *Stripe) getColumn(columnID int) (*proto.ColumnEncoding, error) {
-	if columnID > len(s.columns) || s.columns[columnID] == nil {
+	if columnID < 0 || columnID >= len(s.columns) || s.columns[columnID] == nil {
 		return nil, fmt.Errorf("column: %v does not exist", columnID)
 	}
 	return s.columns[columnID], nil

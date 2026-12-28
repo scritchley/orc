@@ -115,6 +115,9 @@ func NewIntegerTreeReader(present, data io.Reader, encoding *proto.ColumnEncodin
 }
 
 func createIntegerReader(kind proto.ColumnEncoding_Kind, in io.Reader, signed, skipCorrupt bool) (IntegerReader, error) {
+	if in == nil {
+		return nil, errors.New("integer stream is missing")
+	}
 	switch kind {
 	case proto.ColumnEncoding_DIRECT_V2, proto.ColumnEncoding_DICTIONARY_V2:
 		return NewRunLengthIntegerReaderV2(bufio.NewReader(in), signed, skipCorrupt), nil
@@ -123,6 +126,27 @@ func createIntegerReader(kind proto.ColumnEncoding_Kind, in io.Reader, signed, s
 	default:
 		return nil, fmt.Errorf("unknown encoding: %s", kind)
 	}
+}
+
+func readExactBytes(r io.Reader, n int) ([]byte, error) {
+	if n < 0 {
+		return nil, ErrCorrupt
+	}
+	if n == 0 {
+		return []byte{}, nil
+	}
+	var buf bytes.Buffer
+	if n <= 64<<10 {
+		buf.Grow(n)
+	}
+	read, err := io.CopyN(&buf, r, int64(n))
+	if err != nil {
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, fmt.Errorf("read unexpected number of bytes: %v expected: %v: %w", read, n, err)
+	}
+	return buf.Bytes(), nil
 }
 
 const (
@@ -174,7 +198,10 @@ func (t *TimestampTreeReader) Err() error {
 	if err := t.data.Err(); err != nil {
 		return err
 	}
-	return t.secondary.Err()
+	if err := t.secondary.Err(); err != nil {
+		return err
+	}
+	return t.BaseTreeReader.Err()
 }
 
 // NewTimestampTreeReader returns a new TimestampTreeReader along with any error that occurs.
@@ -279,17 +306,12 @@ func (s *StringDirectTreeReader) Next() bool {
 
 func (s *StringDirectTreeReader) String() string {
 	l := int(s.length.Int())
-	byt := make([]byte, l, l)
-	if l == 0 {
-		return ""
-	}
-	n, err := s.data.Read(byt)
+	byt, err := readExactBytes(s.data, l)
 	if err != nil {
 		s.err = err
 		return ""
 	}
-	if n != l {
-		s.err = fmt.Errorf("read unexpected number of bytes: %v expected: %v", n, l)
+	if l == 0 {
 		return ""
 	}
 	return string(byt)
@@ -347,9 +369,12 @@ func NewStringDictionaryTreeReader(present, data, length, dictionary io.Reader, 
 
 func (s *StringDictionaryTreeReader) readDictionaryStream(dictionary io.Reader) error {
 	var buf bytes.Buffer
-	_, err := io.Copy(&buf, dictionary)
+	n, err := io.Copy(&buf, io.LimitReader(dictionary, maxStripeStreamSize+1))
 	if err != nil {
 		return err
+	}
+	if n > maxStripeStreamSize {
+		return fmt.Errorf("dictionary exceeds limit of %d bytes", int64(maxStripeStreamSize))
 	}
 	s.dictionaryBytes = buf.Bytes()
 	return nil
@@ -360,9 +385,12 @@ func (s *StringDictionaryTreeReader) readDictionaryLength(length io.Reader, enco
 	if err != nil {
 		return err
 	}
-	var offset int
+	offset := 0
 	for lreader.Next() {
 		l := int(lreader.Int())
+		if l < 0 || offset > int(^uint(0)>>1)-l {
+			return fmt.Errorf("invalid dictionary entry length %d", l)
+		}
 		s.dictionaryLength = append(s.dictionaryLength, l)
 		s.dictionaryOffsets = append(s.dictionaryOffsets, offset)
 		offset += l
@@ -408,7 +436,10 @@ func (s *StringDictionaryTreeReader) String() string {
 	}
 	i := v.(int64)
 	offset, length := s.getIndexLength(int(i))
-	if offset > len(s.dictionaryBytes) || offset+length > len(s.dictionaryBytes) {
+	if s.err != nil {
+		return ""
+	}
+	if offset < 0 || length < 0 || offset > len(s.dictionaryBytes) || length > len(s.dictionaryBytes)-offset {
 		s.err = fmt.Errorf("invalid offset:%v or length:%v, greater than dictionary size:%v", offset, length, len(s.dictionaryBytes))
 		return ""
 	}
@@ -540,7 +571,11 @@ func (m *MapTreeReader) Map() []MapEntry {
 		m.err = fmt.Errorf("invalid negative map length: %d", l)
 		return nil
 	}
-	kv := make([]MapEntry, 0, l)
+	initialCap := l
+	if initialCap > 1024 {
+		initialCap = 1024
+	}
+	kv := make([]MapEntry, 0, initialCap)
 	for i := 0; i < l; i++ {
 		if !m.key.Next() {
 			if err := m.key.Err(); err != nil && err != io.EOF {
@@ -630,7 +665,11 @@ func (r *ListTreeReader) List() []interface{} {
 		}
 		return nil
 	}
-	ls := make([]interface{}, 0, l)
+	initialCap := l
+	if initialCap > 1024 {
+		initialCap = 1024
+	}
+	ls := make([]interface{}, 0, initialCap)
 	if l == 0 {
 		return ls
 	}
@@ -803,6 +842,9 @@ type BinaryTreeReader struct {
 }
 
 func (r *BinaryTreeReader) Next() bool {
+	if r.err != nil {
+		return false
+	}
 	if !r.BaseTreeReader.Next() {
 		return false
 	}
@@ -817,9 +859,10 @@ func (r *BinaryTreeReader) Binary() []byte {
 	if l == 0 {
 		return []byte{}
 	}
-	b := make([]byte, l)
-	if _, err := io.ReadFull(r.data, b); err != nil {
+	b, err := readExactBytes(r.data, l)
+	if err != nil {
 		r.err = err
+		return nil
 	}
 	return b
 }
@@ -872,6 +915,9 @@ func NewUnionTreeReader(present, data io.Reader, children []TreeReader) (*UnionT
 
 // Next returns true if another value is available.
 func (u *UnionTreeReader) Next() bool {
+	if u.err != nil {
+		return false
+	}
 	if !u.BaseTreeReader.Next() {
 		return false
 	}
@@ -892,22 +938,31 @@ func (u *UnionTreeReader) Value() interface{} {
 		return nil
 	}
 	i := int(u.data.Byte())
-	if i >= len(u.children) {
+	if i < 0 || i >= len(u.children) {
 		u.err = fmt.Errorf("unexpected tag offset: %v expected < %v", i, len(u.children))
+		return nil
 	}
-	if u.children[i].Next() {
-		return UnionValue{
-			i,
-			u.children[i].Value(),
+	if !u.children[i].Next() {
+		if err := u.children[i].Err(); err != nil && err != io.EOF {
+			u.err = err
+		} else {
+			u.err = fmt.Errorf("no value available in union child column: %v", i)
 		}
+		return nil
 	}
-	return fmt.Errorf("no value available in union child column: %v", i)
+	return UnionValue{
+		Tag:   i,
+		Value: u.children[i].Value(),
+	}
 }
 
 // Err returns the last error to have occurred.
 func (u *UnionTreeReader) Err() error {
 	if u.err != nil {
 		return u.err
+	}
+	if err := u.data.Err(); err != nil {
+		return err
 	}
 	for _, child := range u.children {
 		if err := child.Err(); err != nil {

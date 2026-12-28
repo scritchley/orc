@@ -115,16 +115,18 @@ func (c *Cursor) next() bool {
 	if c.currentRow >= int(c.Stripe.GetNumberOfRows()) {
 		return false
 	}
-	var hasNext bool
 	for _, reader := range c.readers {
-		if reader.Next() {
-			hasNext = true
-		} else if err := reader.Err(); err != nil && err != io.EOF {
+		if !reader.Next() {
+			if err := reader.Err(); err != nil && err != io.EOF {
+				c.err = err
+			} else {
+				c.err = io.ErrUnexpectedEOF
+			}
 			return false
 		}
 	}
 	c.currentRow++
-	return hasNext
+	return true
 }
 
 // row preallocates the next row of values and stores in nextVal.
@@ -201,10 +203,16 @@ func (c *Cursor) RowIndex(column string) (*proto.RowIndex, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.Stripe == nil {
+		return nil, fmt.Errorf("no stripe selected")
+	}
 	stream := c.Stripe.get(streamName{
 		columnID: col.getID(),
 		kind:     proto.Stream_ROW_INDEX,
 	})
+	if stream == nil {
+		return nil, fmt.Errorf("row index stream not available for column %s", column)
+	}
 	var rowIndex proto.RowIndex
 	byt, err := ioutil.ReadAll(stream)
 	if err != nil {

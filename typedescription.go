@@ -78,11 +78,21 @@ func NewStringPosition(value string) *stringPosition {
 }
 
 func (s stringPosition) String() string {
+	runes := []rune(s.value)
+	pos := s.position
+	if pos < 0 {
+		pos = 0
+	}
+	if pos > len(runes) {
+		pos = len(runes)
+	}
 	var buf bytes.Buffer
 	buf.WriteString(`\'`)
-	buf.WriteString(string([]rune(s.value)[0:s.position]))
+	buf.WriteString(string(runes[:pos]))
 	buf.WriteString(`^`)
-	buf.WriteString(string([]rune(s.value)[s.position]))
+	if pos < len(runes) {
+		buf.WriteString(string(runes[pos:]))
+	}
 	buf.WriteString(`\'`)
 	return buf.String()
 }

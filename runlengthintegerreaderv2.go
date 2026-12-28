@@ -348,14 +348,17 @@ func (r *RunLengthIntegerReaderV2) readPatchedBaseValues(firstByte byte) error {
 
 	// unpack the patch blob
 	unpackedPatch := make([]int64, int(patchListLength))
-	if (patchWidth+int(patchGapWidth)) > 64 && !r.skipCorrupt {
+	if patchListLength == 0 {
+		return ErrCorrupt
+	}
+	if (patchWidth + int(patchGapWidth)) > 64 {
 		return errors.New(`Corruption in ORC data encountered. To skip` +
 			` reading corrupted data, set skipCorrupt to true`)
 	}
 
 	bitSize := getClosestFixedBits(patchWidth + int(patchGapWidth))
 	err = readInts(unpackedPatch, 0, int(patchListLength), bitSize, r)
-	if err != nil && err != io.EOF {
+	if err != nil {
 		return err
 	}
 
@@ -374,6 +377,9 @@ func (r *RunLengthIntegerReaderV2) readPatchedBaseValues(firstByte byte) error {
 	for currentGap == 255 && currentPatch == 0 {
 		actualGap += 255
 		patchIndex++
+		if patchIndex >= len(unpackedPatch) {
+			return ErrCorrupt
+		}
 		currentGap = int64(uint64(unpackedPatch[patchIndex]) >> uint64(patchWidth))
 		currentPatch = unpackedPatch[patchIndex] & patchMask
 	}
@@ -402,6 +408,9 @@ func (r *RunLengthIntegerReaderV2) readPatchedBaseValues(firstByte byte) error {
 				for currentGap == 255 && currentPatch == 0 {
 					actualGap += 255
 					patchIndex++
+					if patchIndex >= len(unpackedPatch) {
+						return ErrCorrupt
+					}
 					currentGap = int64(uint64(unpackedPatch[patchIndex]) >> uint64(patchWidth))
 					currentPatch = unpackedPatch[patchIndex] & patchMask
 				}

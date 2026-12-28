@@ -42,6 +42,9 @@ func (b *RunLengthByteReader) ReadByte() (byte, error) {
 }
 
 func (b *RunLengthByteReader) Next() bool {
+	if b.err != nil {
+		return false
+	}
 	return b.used != b.numLiterals || b.available() == nil
 }
 
@@ -50,12 +53,17 @@ func (b *RunLengthByteReader) Byte() byte {
 	if b.used == b.numLiterals {
 		err := b.readValues()
 		if err != nil {
+			b.err = err
 			return 0
 		}
 	}
 	if b.repeat {
 		result = b.literals[0]
 	} else {
+		if b.used < 0 || b.used >= b.numLiterals || b.used >= len(b.literals) {
+			b.err = ErrCorrupt
+			return 0
+		}
 		result = b.literals[b.used]
 	}
 	b.used++
