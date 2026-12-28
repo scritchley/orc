@@ -157,8 +157,10 @@ const (
 // TimestampTreeReader is a TreeReader implementation that reads timestamp type columns.
 type TimestampTreeReader struct {
 	BaseTreeReader
-	data      IntegerReader
-	secondary IntegerReader
+	data           IntegerReader
+	secondary      IntegerReader
+	baseTimestamp  int64
+	writerLocation *time.Location
 }
 
 // Next implements the TreeReader interface.
@@ -182,7 +184,21 @@ func (t *TimestampTreeReader) Timestamp() time.Time {
 			nanos = nanos * 10
 		}
 	}
-	return time.Unix(TimestampBaseSeconds+t.data.Int(), nanos).UTC()
+	seconds := t.baseTimestamp + t.data.Int()
+	// Old ORC writers split pre-epoch timestamps using truncated seconds and
+	// positive nanoseconds, which requires subtracting a second to recover the
+	// intended instant.
+	if seconds < 0 && nanos > 999999 {
+		seconds--
+	}
+	ts := time.Unix(seconds, nanos)
+	if t.writerLocation != nil && t.writerLocation != time.UTC {
+		// Timestamps are stored as wall clock values in the writer timezone.
+		// Normalize them to the equivalent UTC wall clock value.
+		_, offset := ts.In(t.writerLocation).Zone()
+		ts = time.Unix(seconds+int64(offset), nanos)
+	}
+	return ts.UTC()
 }
 
 // Value implements the TreeReader interface.
@@ -206,6 +222,10 @@ func (t *TimestampTreeReader) Err() error {
 
 // NewTimestampTreeReader returns a new TimestampTreeReader along with any error that occurs.
 func NewTimestampTreeReader(present, data, secondary io.Reader, encoding *proto.ColumnEncoding) (*TimestampTreeReader, error) {
+	return newTimestampTreeReader(present, data, secondary, encoding, time.UTC)
+}
+
+func newTimestampTreeReader(present, data, secondary io.Reader, encoding *proto.ColumnEncoding, writerLocation *time.Location) (*TimestampTreeReader, error) {
 	dataReader, err := createIntegerReader(encoding.GetKind(), data, true, false)
 	if err != nil {
 		return nil, err
@@ -214,11 +234,28 @@ func NewTimestampTreeReader(present, data, secondary io.Reader, encoding *proto.
 	if err != nil {
 		return nil, err
 	}
+	if writerLocation == nil {
+		writerLocation = time.UTC
+	}
 	return &TimestampTreeReader{
 		BaseTreeReader: NewBaseTreeReader(present),
 		data:           dataReader,
 		secondary:      secondaryReader,
+		baseTimestamp:  time.Date(2015, 1, 1, 0, 0, 0, 0, writerLocation).Unix(),
+		writerLocation: writerLocation,
 	}, nil
+}
+
+func writerLocation(name string) (*time.Location, error) {
+	switch name {
+	case "", "UTC", "GMT", "Etc/UTC", "Etc/GMT":
+		return time.UTC, nil
+	}
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, fmt.Errorf("invalid writer timezone %q: %w", name, err)
+	}
+	return loc, nil
 }
 
 // DateTreeReader is a TreeReader implementation that can read date column types.
@@ -427,9 +464,6 @@ func (s *StringDictionaryTreeReader) getIndexLength(i int) (int, int) {
 }
 
 func (s *StringDictionaryTreeReader) String() string {
-	if len(s.dictionaryBytes) == 0 {
-		return ""
-	}
 	v := s.reader.Value()
 	if v == nil {
 		return ""
