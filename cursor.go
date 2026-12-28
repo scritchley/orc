@@ -3,10 +3,9 @@ package orc
 import (
 	"fmt"
 	"io"
-	"io/ioutil"
 	"reflect"
 
-	gproto "github.com/golang/protobuf/proto"
+	gproto "google.golang.org/protobuf/proto"
 
 	"github.com/wgzhao/orc-go/proto"
 )
@@ -214,7 +213,7 @@ func (c *Cursor) RowIndex(column string) (*proto.RowIndex, error) {
 		return nil, fmt.Errorf("row index stream not available for column %s", column)
 	}
 	var rowIndex proto.RowIndex
-	byt, err := ioutil.ReadAll(stream)
+	byt, err := io.ReadAll(stream)
 	if err != nil {
 		return nil, err
 	}

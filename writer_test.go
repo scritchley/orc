@@ -5,7 +5,6 @@ import (
 	"compress/flate"
 	"fmt"
 	"io"
-	"io/ioutil"
 	"math/big"
 	"math/rand"
 	"os"
@@ -28,7 +27,7 @@ func (b *bytesSizedReaderAt) ReadAt(p []byte, off int64) (int, error) {
 }
 
 func TestWriter(t *testing.T) {
-	f, err := ioutil.TempFile("", "testorc")
+	f, err := os.CreateTemp("", "testorc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +121,7 @@ func TestWriter(t *testing.T) {
 }
 
 func TestWriterWithCompression(t *testing.T) {
-	f, err := ioutil.TempFile("", "testorc")
+	f, err := os.CreateTemp("", "testorc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +215,7 @@ func TestWriterWithCompression(t *testing.T) {
 }
 
 func TestWriteNil(t *testing.T) {
-	f, err := ioutil.TempFile("", "testwritenil")
+	f, err := os.CreateTemp("", "testwritenil")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +262,7 @@ func TestWriteNil(t *testing.T) {
 }
 
 func TestWriterWithCompressionSingleColumn(t *testing.T) {
-	f, err := ioutil.TempFile("", "testorc")
+	f, err := os.CreateTemp("", "testorc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +329,7 @@ func TestWriterWithCompressionSingleColumn(t *testing.T) {
 func TestWriterWithCompressionRecompress(t *testing.T) {
 	t.Skip()
 
-	f, err := ioutil.TempFile("", "testorc")
+	f, err := os.CreateTemp("", "testorc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +370,7 @@ func TestWriterWithCompressionRecompress(t *testing.T) {
 }
 
 func TestWriterWithNils(t *testing.T) {
-	f, err := ioutil.TempFile("", "testorc")
+	f, err := os.CreateTemp("", "testorc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,7 +440,7 @@ func TestBooleanWriterAlternating(t *testing.T) {
 	// Test was added to address issue: https://github.com/scritchley/orc/issues/61
 	// Involves writing alternative true, nil, false values to a boolean column.
 
-	f, err := ioutil.TempFile("", "testorc")
+	f, err := os.CreateTemp("", "testorc")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -534,7 +533,7 @@ func TestWriterWithBlockCodecs(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			f, err := ioutil.TempFile("", "testorc-"+tc.name)
+			f, err := os.CreateTemp("", "testorc-"+tc.name)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -662,7 +661,7 @@ func TestWriterCharByteBinaryDecimal(t *testing.T) {
 
 	for _, tc := range codecs {
 		t.Run(tc.name, func(t *testing.T) {
-			f, err := ioutil.TempFile("", "testorc-types-"+tc.name)
+			f, err := os.CreateTemp("", "testorc-types-"+tc.name)
 			if err != nil {
 				t.Fatal(err)
 			}

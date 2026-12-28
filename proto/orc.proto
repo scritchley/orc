@@ -19,6 +19,8 @@ syntax = "proto2";
 
 package proto;
 
+option go_package = "github.com/wgzhao/orc-go/proto;proto";
+
 message IntegerStatistics  {
   optional sint64 minimum = 1;
   optional sint64 maximum = 2;
