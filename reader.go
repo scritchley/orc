@@ -94,6 +94,28 @@ func readAllLimited(r io.Reader, max int64) ([]byte, error) {
 	return b, nil
 }
 
+type limitedStreamReader struct {
+	r         io.Reader
+	remaining int64
+}
+
+func (l *limitedStreamReader) Read(p []byte) (int, error) {
+	if l.remaining <= 0 {
+		var probe [1]byte
+		n, err := l.r.Read(probe[:])
+		if n > 0 {
+			return 0, fmt.Errorf("decompressed stream exceeds limit of %d bytes", int64(maxStripeStreamSize))
+		}
+		return 0, err
+	}
+	if int64(len(p)) > l.remaining {
+		p = p[:l.remaining]
+	}
+	n, err := l.r.Read(p)
+	l.remaining -= int64(n)
+	return n, err
+}
+
 func (r *Reader) extractMetaInfoFromFooter() error {
 	size := r.r.Size()
 	if size < int64(len(magic)+1) {
@@ -500,19 +522,12 @@ func (s *Stripe) unmarshalStripeFooter(r *Reader) error {
 		if include {
 			streamReader := io.NewSectionReader(r.r, streamOffset, streamLength)
 			dec := codec.Decoder(streamReader)
-			var streamBuf bytes.Buffer
-			n, err := io.Copy(&streamBuf, io.LimitReader(dec, maxStripeStreamSize+1))
-			if err != nil {
-				return err
-			}
-			if n > maxStripeStreamSize {
-				return fmt.Errorf("decompressed stream exceeds limit of %d bytes", int64(maxStripeStreamSize))
-			}
+			dec = &limitedStreamReader{r: dec, remaining: maxStripeStreamSize}
 			name := streamName{
 				columnID: columnID,
 				kind:     stream.GetKind(),
 			}
-			s.streamMap.set(name, &streamBuf)
+			s.streamMap.set(name, dec)
 		}
 		streamOffset += streamLength
 	}

@@ -136,7 +136,6 @@ func (b *BaseTreeWriter) Close() error {
 	// underlying buffer.
 	if !b.statistics.Statistics().GetHasNull() {
 		b.buffer.Reset()
-		b.buffer.written = 0
 	}
 	return b.buffer.Close()
 }
@@ -475,6 +474,7 @@ type FloatTreeWriter struct {
 	BaseTreeWriter
 	*BufferedWriter
 	bytesPerValue int
+	buf           [8]byte
 }
 
 // NewFloatTreeWriter returns a new FloatTreeWriter or an error if one occurs.
@@ -513,7 +513,7 @@ func (f *FloatTreeWriter) WriteDouble(value interface{}) error {
 	default:
 		return fmt.Errorf("expected float64 value, received: %T", value)
 	}
-	byt := make([]byte, f.bytesPerValue)
+	byt := f.buf[:8]
 	binary.LittleEndian.PutUint64(byt, math.Float64bits(fval))
 	_, err := f.BufferedWriter.Write(byt)
 	if err != nil {
@@ -532,7 +532,7 @@ func (f *FloatTreeWriter) WriteFloat(value interface{}) error {
 	default:
 		return fmt.Errorf("expected float32 value, received: %T", value)
 	}
-	byt := make([]byte, f.bytesPerValue)
+	byt := f.buf[:4]
 	binary.LittleEndian.PutUint32(byt, math.Float32bits(fval))
 	_, err := f.BufferedWriter.Write(byt)
 	if err != nil {
@@ -566,6 +566,9 @@ const (
 	InitialDictionarySize = 4096
 	// DictionaryEncodingThreshold is the threshold ratio of unique items to the total count of items.
 	DictionaryEncodingThreshold = 0.49
+	// directSampleInterval is how often the writer re-evaluates cardinality before
+	// committing to direct encoding to bound buffered memory.
+	directSampleInterval = 1024
 )
 
 // StringTreeWriter is a TreeWriter implementation that writes to a string type column. It dynamically selects
@@ -580,8 +583,10 @@ type StringTreeWriter struct {
 	dictionaryEncodedData IntegerWriter
 	dictionary            *DictionaryV2
 	bufferedValues        []string
+	bufferedBytes         int64
 	numValues             int
 	modeSelected          bool
+	streamingDirect       bool
 	isDictionaryEncoded   bool
 	dictionarySize        uint32
 }
@@ -605,9 +610,55 @@ func NewStringTreeWriter(category Category, codec CompressionCodec) (*StringTree
 
 // WriteString writes a string value to the StringTreeWriter returning an error if one occurs.
 func (s *StringTreeWriter) WriteString(value string) error {
+	if s.streamingDirect {
+		s.numValues++
+		return s.writeDirectValue(value)
+	}
 	s.numValues++
 	s.bufferedValues = append(s.bufferedValues, value)
+	s.bufferedBytes += int64(len(value))
 	s.dictionary.add(value)
+	if s.numValues >= directSampleInterval && s.numValues%directSampleInterval == 0 {
+		if !s.useDictionaryEncoding() {
+			return s.switchToDirect()
+		}
+	}
+	return nil
+}
+
+func (s *StringTreeWriter) writeDirectValue(value string) error {
+	if len(value) > 0 {
+		if _, err := s.data.WriteString(value); err != nil {
+			return err
+		}
+	}
+	return s.lengthsIntWriter.WriteInt(int64(len(value)))
+}
+
+func (s *StringTreeWriter) switchToDirect() error {
+	var err error
+	s.lengthsIntWriter, err = createIntegerWriter(proto.ColumnEncoding_DIRECT_V2, s.lengths, false)
+	if err != nil {
+		return err
+	}
+	if err := s.writeBufferedDirect(); err != nil {
+		return err
+	}
+	s.streamingDirect = true
+	s.isDictionaryEncoded = false
+	s.bufferedValues = nil
+	s.bufferedBytes = 0
+	s.numValues = 0
+	s.dictionary.reset()
+	return nil
+}
+
+func (s *StringTreeWriter) writeBufferedDirect() error {
+	for _, value := range s.bufferedValues {
+		if err := s.writeDirectValue(value); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -632,8 +683,10 @@ func (s *StringTreeWriter) Flush() error {
 
 // Close closes the underlying writes returning an error if one occurs.
 func (s *StringTreeWriter) Close() error {
-	if err := s.flushBufferedValues(); err != nil {
-		return err
+	if !s.streamingDirect {
+		if err := s.flushBufferedValues(); err != nil {
+			return err
+		}
 	}
 	if s.isDictionaryEncoded {
 		if err := s.dictionaryEncodedData.Close(); err != nil {
@@ -694,6 +747,7 @@ func (s *StringTreeWriter) flushDictionaryValues() error {
 	}
 	// Finally reset to the buffered values and dictionary ready for the next stripe.
 	s.bufferedValues = nil
+	s.bufferedBytes = 0
 	s.numValues = 0
 	s.dictionarySize = uint32(s.dictionary.size())
 	s.dictionary.reset()
@@ -706,23 +760,26 @@ func (s *StringTreeWriter) flushDirectValues() error {
 	if err != nil {
 		return err
 	}
-	for _, value := range s.bufferedValues {
-		_, err := s.data.Write([]byte(value))
-		if err != nil {
-			return err
-		}
-		err = s.lengthsIntWriter.WriteInt(int64(len(value)))
-		if err != nil {
-			return err
-		}
+	if err := s.writeBufferedDirect(); err != nil {
+		return err
 	}
+	s.bufferedValues = nil
+	s.bufferedBytes = 0
+	s.numValues = 0
 	return nil
+}
+
+func (s *StringTreeWriter) bufferedSize() int64 {
+	return s.bufferedBytes
 }
 
 // flushBufferedValues iterates through the bufferedValues and writes each of them back to the writer. This is
 // called immediately after the writers mode has been determined so that the values are encoded using the
 // appropriate method of either direct or dictionary encoding.
 func (s *StringTreeWriter) flushBufferedValues() error {
+	if s.streamingDirect {
+		return nil
+	}
 	if s.useDictionaryEncoding() {
 		return s.flushDictionaryValues()
 	}

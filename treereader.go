@@ -776,6 +776,7 @@ type FloatTreeReader struct {
 	BaseTreeReader
 	io.Reader
 	bytesPerValue int
+	buf           [8]byte
 	err           error
 }
 
@@ -787,7 +788,7 @@ func (r *FloatTreeReader) Next() bool {
 }
 
 func (r *FloatTreeReader) Float() Float {
-	bs := make([]byte, r.bytesPerValue)
+	bs := r.buf[:4]
 	if _, err := io.ReadFull(r.Reader, bs); err != nil {
 		r.err = err
 		return 0
@@ -800,7 +801,7 @@ type Double float64
 
 // Double returns the next Double value.
 func (r *FloatTreeReader) Double() Double {
-	bs := make([]byte, r.bytesPerValue)
+	bs := r.buf[:8]
 	if _, err := io.ReadFull(r.Reader, bs); err != nil {
 		r.err = err
 		return 0

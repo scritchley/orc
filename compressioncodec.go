@@ -74,6 +74,7 @@ func (c CompressionZlib) Decoder(r io.Reader) io.Reader {
 type CompressionZlibDecoder struct {
 	source      io.Reader
 	decoded     io.Reader
+	flateReader io.ReadCloser
 	isOriginal  bool
 	chunkLength int
 	chunkRead   int
@@ -92,7 +93,17 @@ func (c *CompressionZlibDecoder) readHeader() error {
 	c.chunkLength = chunkLength
 	c.chunkRead = 0
 	if !c.isOriginal {
-		c.decoded = flate.NewReader(io.LimitReader(c.source, int64(c.chunkLength)))
+		limited := io.LimitReader(c.source, int64(c.chunkLength))
+		if c.flateReader == nil {
+			c.flateReader = flate.NewReader(limited)
+		} else if resetter, ok := c.flateReader.(flate.Resetter); ok {
+			if err := resetter.Reset(limited, nil); err != nil {
+				return err
+			}
+		} else {
+			c.flateReader = flate.NewReader(limited)
+		}
+		c.decoded = c.flateReader
 	} else {
 		c.decoded = io.LimitReader(c.source, int64(c.chunkLength))
 	}
@@ -122,40 +133,66 @@ func (c *CompressionZlibDecoder) Read(p []byte) (int, error) {
 	}
 }
 
+var flateWriterPools sync.Map // map[int]*sync.Pool
+
+func getFlateWriter(level int) (*flate.Writer, error) {
+	poolAny, ok := flateWriterPools.Load(level)
+	if !ok {
+		w, err := flate.NewWriter(io.Discard, level)
+		if err != nil {
+			return nil, err
+		}
+		pool := &sync.Pool{New: func() any {
+			nw, err := flate.NewWriter(io.Discard, level)
+			if err != nil {
+				return nil
+			}
+			return nw
+		}}
+		actual, loaded := flateWriterPools.LoadOrStore(level, pool)
+		if !loaded {
+			return w, nil
+		}
+		pool = actual.(*sync.Pool)
+		pool.Put(w)
+		poolAny = pool
+	}
+	v := poolAny.(*sync.Pool).Get()
+	if v == nil {
+		return nil, fmt.Errorf("invalid compression level %d", level)
+	}
+	return v.(*flate.Writer), nil
+}
+
 // CompressionZlibEncoder implements the CompressionCodec for Zlib compression.
 type CompressionZlibEncoder struct {
 	Level            int
 	destination      io.Writer
 	w                *flate.Writer
-	compressedBuffer *bytes.Buffer
-	rawBuffer        *bytes.Buffer
-	cursor           int
-	isOriginal       bool
+	started          bool
+	compressedBuffer bytes.Buffer
+	rawBuffer        bytes.Buffer
 }
 
 func (c *CompressionZlibEncoder) Write(p []byte) (int, error) {
-	var err error
-
-	if c.compressedBuffer == nil {
-		c.compressedBuffer = &bytes.Buffer{}
-	}
-
-	if c.rawBuffer == nil {
-		c.rawBuffer = &bytes.Buffer{}
-	}
-
 	if c.w == nil {
-		c.w, err = flate.NewWriter(c.compressedBuffer, c.Level)
+		w, err := getFlateWriter(c.Level)
 		if err != nil {
 			return 0, err
 		}
+		c.w = w
+	}
+	if !c.started {
+		c.compressedBuffer.Reset()
+		c.rawBuffer.Reset()
+		c.w.Reset(&c.compressedBuffer)
+		c.started = true
 	}
 
 	n, err := c.rawBuffer.Write(p)
 	if err != nil {
 		return 0, err
 	}
-
 	if n != len(p) {
 		return 0, fmt.Errorf("Expected to write %d bytes, wrote %d", len(p), n)
 	}
@@ -168,75 +205,56 @@ func (c *CompressionZlibEncoder) Close() error {
 	return c.flush()
 }
 
+func (c *CompressionZlibEncoder) releaseWriter() {
+	if c.w != nil {
+		if poolAny, ok := flateWriterPools.Load(c.Level); ok {
+			poolAny.(*sync.Pool).Put(c.w)
+		}
+		c.w = nil
+	}
+}
+
 func (c *CompressionZlibEncoder) flush() error {
-	if c.w == nil {
-		//TODO: Check if this is correct
+	if !c.started {
 		return nil
 	}
+	defer func() {
+		c.started = false
+		c.releaseWriter()
+		c.rawBuffer.Reset()
+		c.compressedBuffer.Reset()
+	}()
 
-	err := c.w.Close()
-	if err != nil {
+	if err := c.w.Close(); err != nil {
 		return err
 	}
 
-	defer func() {
-		c.w = nil
-		c.rawBuffer.Reset()
-		c.rawBuffer = nil
-		c.compressedBuffer.Reset()
-		c.compressedBuffer = nil
-	}()
-
+	var header []byte
+	var payload io.Reader
+	var expected int
 	if c.compressedBuffer.Len() < c.rawBuffer.Len() {
-		//COMPRESSED
-		header, err := compressionHeader(c.compressedBuffer.Len(), false)
-		if err != nil {
-			return err
-		}
-		n, err := c.destination.Write(header)
-		if err != nil {
-			return err
-		}
-
-		if n != len(header) {
-			return fmt.Errorf("Expected to write %d bytes, wrote %d", len(header), n)
-		}
-
-		l := c.compressedBuffer.Len()
-		nCompressed, err := io.Copy(c.destination, c.compressedBuffer)
-		if err != nil {
-			return err
-		}
-
-		if int(nCompressed) != l {
-			return fmt.Errorf("Expected to write %d bytes, wrote %d", l, nCompressed)
-		}
+		header, _ = compressionHeader(c.compressedBuffer.Len(), false)
+		payload = &c.compressedBuffer
+		expected = c.compressedBuffer.Len()
 	} else {
-		//ORIGINAL
-		header, err := compressionHeader(c.rawBuffer.Len(), true)
-		if err != nil {
-			return err
-		}
-		n, err := c.destination.Write(header)
-		if err != nil {
-			return err
-		}
-
-		if n != len(header) {
-			return fmt.Errorf("Expected to write %d bytes, wrote %d", len(header), n)
-		}
-
-		l := c.rawBuffer.Len()
-		nRaw, err := io.Copy(c.destination, c.rawBuffer)
-		if err != nil {
-			return err
-		}
-
-		if int(nRaw) != l {
-			return fmt.Errorf("Expected to write %d bytes, wrote %d", l, nRaw)
-		}
+		header, _ = compressionHeader(c.rawBuffer.Len(), true)
+		payload = &c.rawBuffer
+		expected = c.rawBuffer.Len()
 	}
-
+	n, err := c.destination.Write(header)
+	if err != nil {
+		return err
+	}
+	if n != len(header) {
+		return fmt.Errorf("Expected to write %d bytes, wrote %d", len(header), n)
+	}
+	nWritten, err := io.Copy(c.destination, payload)
+	if err != nil {
+		return err
+	}
+	if int(nWritten) != expected {
+		return fmt.Errorf("Expected to write %d bytes, wrote %d", expected, nWritten)
+	}
 	return nil
 }
 
@@ -319,7 +337,9 @@ func (e *blockEncoder) writeChunk(raw []byte) error {
 type blockDecoder struct {
 	src        io.Reader
 	cur        []byte
-	decompress func([]byte) ([]byte, error)
+	rawBuf     []byte
+	scratch    []byte
+	decompress func(src, dst []byte) ([]byte, error)
 }
 
 func (d *blockDecoder) Read(p []byte) (int, error) {
@@ -328,7 +348,10 @@ func (d *blockDecoder) Read(p []byte) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		raw := make([]byte, chunkLen)
+		if cap(d.rawBuf) < chunkLen {
+			d.rawBuf = make([]byte, chunkLen)
+		}
+		raw := d.rawBuf[:chunkLen]
 		if _, err := io.ReadFull(d.src, raw); err != nil {
 			return 0, err
 		}
@@ -336,12 +359,15 @@ func (d *blockDecoder) Read(p []byte) (int, error) {
 			d.cur = raw
 			continue
 		}
-		decoded, err := d.decompress(raw)
+		decoded, err := d.decompress(raw, d.scratch[:cap(d.scratch)])
 		if err != nil {
 			return 0, err
 		}
 		if len(decoded) > maxChunkLength {
 			return 0, fmt.Errorf("decompressed chunk exceeds limit of %d bytes", maxChunkLength)
+		}
+		if cap(decoded) > cap(d.scratch) {
+			d.scratch = decoded[:cap(decoded)]
 		}
 		d.cur = decoded
 	}
@@ -366,8 +392,8 @@ func (c CompressionSnappy) Encoder(w io.Writer) io.WriteCloser {
 func (c CompressionSnappy) Decoder(r io.Reader) io.Reader {
 	return &blockDecoder{
 		src: r,
-		decompress: func(src []byte) ([]byte, error) {
-			return snappy.Decode(nil, src)
+		decompress: func(src, dst []byte) ([]byte, error) {
+			return snappy.Decode(dst, src)
 		},
 	}
 }
@@ -401,11 +427,15 @@ func (c CompressionLz4) Decoder(r io.Reader) io.Reader {
 	}
 	return &blockDecoder{
 		src: r,
-		decompress: func(src []byte) ([]byte, error) {
+		decompress: func(src, dst []byte) ([]byte, error) {
 			// Raw LZ4 blocks do not store uncompressed length; size dst from PostScript blockSize
 			// and grow up to maxChunkLength if a chunk exceeds the initial buffer.
 			for size := initSize; ; {
-				dst := make([]byte, size)
+				if cap(dst) < size {
+					dst = make([]byte, size)
+				} else {
+					dst = dst[:size]
+				}
 				n, err := lz4.UncompressBlock(src, dst)
 				if err == nil {
 					return dst[:n], nil
@@ -477,12 +507,12 @@ func (c CompressionZstd) Encoder(w io.Writer) io.WriteCloser {
 func (c CompressionZstd) Decoder(r io.Reader) io.Reader {
 	return &blockDecoder{
 		src: r,
-		decompress: func(src []byte) ([]byte, error) {
+		decompress: func(src, dst []byte) ([]byte, error) {
 			dec, err := getZstdDecoder()
 			if err != nil {
 				return nil, err
 			}
-			return dec.DecodeAll(src, nil)
+			return dec.DecodeAll(src, dst[:0])
 		},
 	}
 }
