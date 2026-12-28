@@ -497,7 +497,8 @@ func unrolledBitPackBytes(input []int64, offset int, len int, w io.ByteWriter, n
 }
 
 func writeLongBE(w io.ByteWriter, input []int64, offset int, numHops int, numBytes int) error {
-	writeBuffer := make([]byte, BufferSize, BufferSize)
+	var writeBufferBuf [BufferSize]byte
+	writeBuffer := writeBufferBuf[:]
 	switch numBytes {
 	case 1:
 		writeBuffer[0] = byte(input[offset+0] & 255)
@@ -642,7 +643,8 @@ func writeLongBE8(writeBuffer []byte, val int64, wbOffset int) {
 func writeRemainingLongs(w io.ByteWriter, offset int, input []int64, remainder int, numBytes int) error {
 	numHops := remainder
 	idx := 0
-	writeBuffer := make([]byte, 64, 64)
+	var writeBufferBuf [64]byte
+	writeBuffer := writeBufferBuf[:]
 	switch numBytes {
 	case 1:
 		for remainder > 0 {
@@ -967,7 +969,8 @@ func unrolledUnPackBytes(buffer []int64, offset, len int, r io.ByteReader, numBy
 
 func readLongBE(r io.ByteReader, buffer []int64, start, numHops, numBytes int) error {
 	toRead := numHops * numBytes
-	readBuffer := make([]byte, BufferSize, BufferSize)
+	var readBufferBuf [BufferSize]byte
+	readBuffer := readBufferBuf[:]
 	for i := 0; i < toRead; i++ {
 		byt, err := r.ReadByte()
 		if err != nil {
@@ -1113,7 +1116,8 @@ func readRemainingLongs(buffer []int64, offset int, r io.ByteReader, remainder i
 	toRead := remainder * numBytes
 
 	// bulk read to buffer
-	readBuffer := make([]byte, BufferSize, BufferSize)
+	var readBufferBuf [BufferSize]byte
+	readBuffer := readBufferBuf[:]
 	for i := 0; i < toRead; i++ {
 		byt, err := r.ReadByte()
 		if err != nil {

@@ -81,14 +81,21 @@ func (w writerMap) forEach(fn func(i int, t TreeWriter) error) error {
 	return nil
 }
 
+type bufferedSizeProvider interface {
+	bufferedSize() int64
+}
+
 func (w writerMap) size() int64 {
-	var size int
+	var size int64
 	for _, treeWriter := range w {
 		for _, stream := range treeWriter.Streams() {
-			size += stream.buffer.Len()
+			size += int64(stream.buffer.Len())
+		}
+		if provider, ok := treeWriter.(bufferedSizeProvider); ok {
+			size += provider.bufferedSize()
 		}
 	}
-	return int64(size)
+	return size
 }
 
 func (w writerMap) add(id int, t TreeWriter) {

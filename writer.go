@@ -29,7 +29,7 @@ var (
 	// DefaultRowIndexStride is the default number of rows between indexes
 	DefaultRowIndexStride uint32 = 10000
 	// stripeCheckRowInterval controls how often stripe size thresholds are checked.
-	stripeCheckRowInterval uint64 = 10000
+	stripeCheckRowInterval uint64 = 1000
 )
 
 type Writer struct {
