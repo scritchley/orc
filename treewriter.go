@@ -1040,13 +1040,20 @@ func NewTimestampTreeWriter(category Category, codec CompressionCodec) (*Timesta
 
 // WriteTimestamp writes an Timestamp value returning an error if one occurs.
 func (w *TimestampTreeWriter) WriteTimestamp(value time.Time) error {
-	secs := value.Unix() - TimestampBaseSeconds
+	// ORC timestamps store seconds and signed nanoseconds split by truncating
+	// the epoch timestamp toward zero. Go's Unix()/Nanosecond() split floors
+	// negative timestamps, so adjust pre-epoch values with a fractional second.
+	epochSecs := value.Unix()
+	nanos := int64(value.Nanosecond())
+	if epochSecs < 0 && nanos != 0 {
+		epochSecs++
+		nanos -= 1_000_000_000
+	}
+	secs := epochSecs - TimestampBaseSeconds
 	if err := w.dataIntWriter.WriteInt(secs); err != nil {
 		return err
 	}
-
-	nanos := value.Nanosecond()
-	if err := w.secondaryIntWriter.WriteInt(formatNanos(int64(nanos))); err != nil {
+	if err := w.secondaryIntWriter.WriteInt(formatNanos(nanos)); err != nil {
 		return err
 	}
 	return nil
