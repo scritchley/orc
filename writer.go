@@ -19,7 +19,8 @@ var (
 	// WriterVersion identifies the writer version being used.
 	WriterVersion = uint32(6)
 	// DefaultStripeTargetSize is the size in bytes over which a stripe should be written to the underlying file.
-	DefaultStripeTargetSize int64 = 200 * 1024 * 1024
+	// It matches the Hive/Hadoop ORC default of 64 MiB.
+	DefaultStripeTargetSize int64 = 64 * 1024 * 1024
 	// DefaultStripeTargetRowCount is the number of rows over which a stripe should be written to the underlying file.
 	DefaultStripeTargetRowCount int64 = 1024 * 1024
 	// DefaultStripeWriterTimezone is the timezone that writer adds into the stripe footer.

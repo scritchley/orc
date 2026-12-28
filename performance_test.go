@@ -234,3 +234,23 @@ func BenchmarkBufferedWriterNone(b *testing.B) {
 		bw.Reset()
 	}
 }
+
+func TestDefaultStripeTargetSizeMatchesHive(t *testing.T) {
+	const want = 64 * 1024 * 1024
+	if DefaultStripeTargetSize != want {
+		t.Fatalf("DefaultStripeTargetSize = %d, want %d", DefaultStripeTargetSize, want)
+	}
+	schema, err := ParseSchema("struct<i:int>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	w, err := NewWriter(&buf, SetSchema(schema), SetCompression(CompressionSnappy{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if w.stripeTargetSize != want {
+		t.Fatalf("NewWriter stripeTargetSize = %d, want %d", w.stripeTargetSize, want)
+	}
+}
